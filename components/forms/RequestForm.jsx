@@ -15,8 +15,9 @@ import { useToast } from '@/components/ui/Toast';
 import Button from '@/components/ui/Button';
 import { Input, Select, Textarea } from '@/components/ui/primitives';
 import { FormAlert } from '@/components/dashboard/blocks';
+import { CollectionMethodSelector } from '@/components/CollectionMethod';
 
-const SERVER_FIELDS = ['requestedQuantity', 'pickupContactName', 'pickupContactPhone', 'vehicleType', 'collectionNotes'];
+const SERVER_FIELDS = ['requestedQuantity', 'pickupContactName', 'pickupContactPhone', 'vehicleType', 'collectionNotes', 'collectionMethod'];
 
 export default function RequestForm({ donationId, maxQuantity, unit, defaults = {} }) {
   const router = useRouter();
@@ -38,6 +39,7 @@ export default function RequestForm({ donationId, maxQuantity, unit, defaults = 
       pickupContactPhone: defaults.pickupContactPhone || '',
       vehicleType: '',
       collectionNotes: '',
+      collectionMethod: 'volunteer_delivery',
     },
   });
 
@@ -150,6 +152,12 @@ export default function RequestForm({ donationId, maxQuantity, unit, defaults = 
           {...register('pickupContactPhone')}
         />
       </div>
+
+      <CollectionMethodSelector
+        value={watch('collectionMethod')}
+        onChange={(method) => setValue('collectionMethod', method, { shouldValidate: true, shouldDirty: true })}
+        error={errors.collectionMethod?.message}
+      />
 
       <Select id="vehicleType" label="Transport" error={errors.vehicleType?.message} {...register('vehicleType')}>
         <option value="">Select transport (optional)</option>

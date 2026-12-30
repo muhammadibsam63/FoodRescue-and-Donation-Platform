@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { REQUEST_STATUSES, VEHICLE_TYPES } from '../lib/constants.js';
+import { COLLECTION_METHODS, DEFAULT_COLLECTION_METHOD, REQUEST_STATUSES, VEHICLE_TYPES } from '../lib/constants.js';
 
 const requestSchema = new mongoose.Schema(
   {
@@ -12,6 +12,13 @@ const requestSchema = new mongoose.Schema(
     pickupContactName: { type: String, required: true, trim: true, maxlength: 80 },
     pickupContactPhone: { type: String, required: true, trim: true, maxlength: 20 },
     vehicleType: { type: String, enum: [...VEHICLE_TYPES, ''], default: '' },
+    // Who collects the food. Legacy rows have no value stored; readers must
+    // normalize missing/invalid to volunteer_delivery (see lib/constants).
+    collectionMethod: { type: String, enum: COLLECTION_METHODS, default: DEFAULT_COLLECTION_METHOD },
+    collectionMethodSetBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    collectionMethodSetAt: { type: Date, default: null },
+    // Legacy correction/display note (e.g. pre-collection-method closures).
+    correctionNote: { type: String, trim: true, maxlength: 300, default: '' },
     status: { type: String, enum: REQUEST_STATUSES, default: 'pending', index: true },
     donorResponseNote: { type: String, trim: true, maxlength: 300, default: '' },
     respondedAt: { type: Date, default: null },

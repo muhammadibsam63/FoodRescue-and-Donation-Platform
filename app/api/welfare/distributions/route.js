@@ -155,14 +155,15 @@ export async function POST(req) {
         completedNow = true;
         await DonationRequest.findOneAndUpdate({ _id: request._id, status: 'approved' }, { $set: { status: 'completed', completedAt: now, distributedCount: summary.totalBeneficiaries } });
         // Close out the delivery task: confirm a delivered task's handover,
-        // or close a pre-collection task as an organization self-pickup so
-        // it never lingers as "available" after completion.
+        // or close a pre-collection task (organization self-pickup only for
+        // direct collection; legacy note for volunteer delivery).
         try {
           await closeDeliveryTaskOnCompletion({
             requestId: request._id,
             actor: auth.user,
             now,
             donationTitle: donation.title,
+            collectionMethod: request.collectionMethod,
           });
         } catch (error) {
           console.error('[delivery] task close-out on distribution completion failed:', error.message);

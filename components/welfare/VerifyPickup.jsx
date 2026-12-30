@@ -18,7 +18,7 @@ import {
 } from '@fortawesome/free-solid-svg-icons';
 import { useFetch } from '@/hooks/useFetch';
 import { apiFetch } from '@/utils/api';
-import { categoryImage, unitLabel } from '@/lib/constants';
+import { categoryImage, normalizeCollectionMethod, unitLabel } from '@/lib/constants';
 import { formatDateTime, formatQuantity, formatShortDateTime, timeUntil } from '@/utils/format';
 import { cn } from '@/utils/cn';
 import Icon from '@/components/ui/Icon';
@@ -118,7 +118,18 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
   const [qrState, setQrState] = useState({ status: token ? 'loading' : 'idle', message: '' });
 
   const pickups = data?.pickups || [];
-  const verifiable = pickups.filter((p) => p.status === 'active' || p.status === 'expired');
+  // Only direct collection is verified by the organization. Volunteer
+  // delivery pickups are verified by the assigned volunteer at pickup.
+  const verifiable = pickups.filter(
+    (p) =>
+      (p.status === 'active' || p.status === 'expired') &&
+      normalizeCollectionMethod(p.collectionMethod) === 'organization_direct'
+  );
+  const volunteerPickups = pickups.filter(
+    (p) =>
+      p.status === 'active' &&
+      normalizeCollectionMethod(p.collectionMethod) === 'volunteer_delivery'
+  );
   const selected = verifiable.find((p) => p.requestId === selectedId) || null;
   const activeCount = verifiable.filter((p) => p.status === 'active').length;
 
@@ -246,6 +257,21 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
               </Button>
             </div>
           )}
+        </div>
+      ) : null}
+
+      {volunteerPickups.length ? (
+        <div className="card mb-5 border-emerald-100 bg-mint/50 p-5" role="status">
+          <p className="flex items-start gap-2.5 text-sm leading-relaxed text-softemerald">
+            <Icon icon={faTruckFast} className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              <strong className="font-bold">Volunteer delivery selected</strong> for{' '}
+              {volunteerPickups.map((p) => p.donation?.title || 'a donation').join(', ')} — the assigned
+              volunteer verifies the code at pickup. You do not need to enter a code for{' '}
+              {volunteerPickups.length === 1 ? 'it' : 'them'}. Follow the volunteer task status in Pickup
+              Management.
+            </span>
+          </p>
         </div>
       ) : null}
 
@@ -383,7 +409,7 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
             <EmptyState
               icon={faQrcode}
               title="Nothing ready to verify"
-              description="When a donor marks your accepted donation ready for pickup, it appears here with its pickup window and address."
+              description="Direct-collection pickups appear here when a donor marks them ready. Volunteer delivery pickups are verified by the assigned volunteer, not here."
               action={
                 <Button href="/welfare/pickups" variant="outline">
                   Open pickup management

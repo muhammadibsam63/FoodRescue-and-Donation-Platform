@@ -12,6 +12,7 @@ import { expireStaleDonations, expirePickupCodes } from '@/lib/lifecycle';
 import { appUrl } from '@/lib/email';
 import { serialize } from '@/lib/serialize';
 import { displayPickupSecrets, isLegacyPickupRecord, legacyMigrationUpdate } from '@/lib/pickupSecurity';
+import { collectionMethodShape } from '@/lib/shapes';
 
 export const dynamic = 'force-dynamic';
 
@@ -86,7 +87,7 @@ export async function GET(req) {
 
     const [donations, requests, orgs] = await Promise.all([
       Donation.find({ _id: { $in: donationIds } }).lean(),
-      DonationRequest.find({ _id: { $in: requestIds } }).select('pickupContactName pickupContactPhone vehicleType status organization donor donation requestedQuantity').lean(),
+      DonationRequest.find({ _id: { $in: requestIds } }).select('pickupContactName pickupContactPhone vehicleType status organization donor donation requestedQuantity collectionMethod collectionMethodSetBy collectionMethodSetAt correctionNote readyAt').lean(),
       WelfareOrganization.find({ user: { $in: orgUserIds } }).lean(),
     ]);
 
@@ -170,6 +171,7 @@ export async function GET(req) {
         attempts: v.attempts || 0,
         lockedUntil: v.lockedUntil || null,
         boundVolunteer: v.volunteer ? String(v.volunteer) : null,
+        ...collectionMethodShape(request),
         delivery: deliveryByRequest.get(String(v.request)) || null,
         token: isDonor && v.status === 'active' ? displayPickupSecrets(v).token : undefined,
         qrPayload: isDonor && v.status === 'active' ? appUrl(`/welfare/verify?token=${displayPickupSecrets(v).token}`) : undefined,
@@ -181,6 +183,8 @@ export async function GET(req) {
               requestedQuantity: request.requestedQuantity,
               pickupContactPhone: isDonor || isAdmin ? request.pickupContactPhone : undefined,
               vehicleType: request.vehicleType || '',
+              status: request.status,
+              ...collectionMethodShape(request),
             }
           : null,
         createdAt: v.createdAt,
@@ -200,6 +204,7 @@ export async function GET(req) {
           usedAt: null,
           method: null,
           requestId: String(r._id),
+          ...collectionMethodShape(r),
           delivery: deliveryByRequest.get(String(r._id)) || null,
           donation: shapeDonation(donation, isDonor || isWelfare || isAdmin, isWelfare, isAdmin),
           organization: shapeOrg(orgMap.get(String(r.organization))),
@@ -208,6 +213,8 @@ export async function GET(req) {
             requestedQuantity: r.requestedQuantity,
             pickupContactPhone: isDonor || isAdmin ? r.pickupContactPhone : undefined,
             vehicleType: r.vehicleType || '',
+            status: r.status,
+            ...collectionMethodShape(r),
           },
           createdAt: r.readyAt || r.respondedAt || r.createdAt,
         })

@@ -26,6 +26,8 @@ import EmptyState from '@/components/ui/EmptyState';
 import FoodImage from '@/components/ui/FoodImage';
 import Tabs from '@/components/ui/Tabs';
 import { TableSkeleton } from '@/components/ui/Skeleton';
+import { CollectionMethodBadge, CollectionMethodControl } from '@/components/CollectionMethod';
+import { normalizeCollectionMethod } from '@/lib/constants';
 
 export default function WelfarePickupsPage() {
   const [tab, setTab] = useState('active');
@@ -118,6 +120,7 @@ export default function WelfarePickupsPage() {
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <CollectionMethodBadge method={item.collectionMethod} />
                         {expired && item.status !== 'expired' ? <Badge tone="amber">Code expired</Badge> : null}
                         <StatusBadge status={item.status} />
                         {item.status === 'used' ? <StatusBadge status={d?.status} /> : null}
@@ -148,6 +151,27 @@ export default function WelfarePickupsPage() {
                       </p>
                     </div>
 
+                    <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+                      <CollectionMethodControl
+                        requestId={item.requestId}
+                        method={item.collectionMethod}
+                        canChange={item.status === 'awaiting_ready'}
+                        onChanged={() => reload()}
+                      />
+                      {normalizeCollectionMethod(item.collectionMethod) === 'volunteer_delivery' ? (
+                        <span className="text-xs font-medium text-muted">
+                          Volunteer task:{' '}
+                          <span className="font-semibold text-ink">
+                            {item.delivery
+                              ? `${item.delivery.statusLabel}${item.delivery.volunteerName ? ` · ${item.delivery.volunteerName}` : ''}`
+                              : item.status === 'awaiting_ready'
+                                ? 'starts when the donor marks ready'
+                                : 'waiting for a volunteer to claim'}
+                          </span>
+                        </span>
+                      ) : null}
+                    </div>
+
                     <div className="mt-4">
                       {item.status === 'awaiting_ready' ? (
                         <AlertBanner tone="amber" icon={faClock} title="Waiting for the donor">
@@ -155,7 +179,17 @@ export default function WelfarePickupsPage() {
                           will get a notification.
                         </AlertBanner>
                       ) : null}
-                      {live ? (
+                      {live && normalizeCollectionMethod(item.collectionMethod) === 'volunteer_delivery' ? (
+                        <AlertBanner tone="green" icon={faTruckFast} title="Volunteer delivery selected">
+                          The assigned volunteer verifies the code at pickup. You do not need to enter the
+                          code. Volunteer task status:{' '}
+                          {item.delivery
+                            ? `${item.delivery.statusLabel}${item.delivery.volunteerName ? ` (${item.delivery.volunteerName})` : ''}`
+                            : 'waiting for a volunteer to claim'}
+                          .
+                        </AlertBanner>
+                      ) : null}
+                      {live && normalizeCollectionMethod(item.collectionMethod) === 'organization_direct' ? (
                         <div className="flex flex-wrap items-center gap-3">
                           <Button href={`/welfare/verify?requestId=${item.requestId}`} className="min-h-11">
                             <Icon icon={faQrcode} className="h-4 w-4" />

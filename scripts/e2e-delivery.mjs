@@ -62,10 +62,11 @@ async function makeDonation(donor, title, quantity = 40) {
   return { res, id: res.data?.donation?._id };
 }
 
-async function requestAndAccept(donor, welfare, donationId, quantity) {
+async function requestAndAccept(donor, welfare, donationId, quantity, collectionMethod = 'volunteer_delivery') {
   const reqRes = await welfare.req('POST', `/api/donations/${donationId}/requests`, {
     requestedQuantity: quantity, collectionNotes: '[TEST] collection plan.',
     pickupContactName: 'E2E Tester', pickupContactPhone: '03001234567', vehicleType: 'Van / Pickup',
+    collectionMethod,
   });
   const incoming = await donor.req('GET', '/api/requests?status=pending&limit=50');
   const requestId = (incoming.data?.requests || []).find((r) => (r.donation?._id || r.donation) === donationId)?._id;
@@ -123,15 +124,49 @@ async function main() {
   });
   check('duplicate request blocked', dup.status >= 400, `status ${dup.status}`);
 
+  check('request carries volunteer_delivery method',
+    reqRes.data?.request?.collectionMethod === 'volunteer_delivery',
+    `method ${reqRes.data?.request?.collectionMethod}`);
+  const toDirect = await welfare.req('POST', `/api/requests/${requestId}/collection-method`, {
+    collectionMethod: 'organization_direct',
+  });
+  check('welfare changes method before ready', toDirect.status === 200 && toDirect.data?.collectionMethod === 'organization_direct',
+    `status ${toDirect.status}`);
+  const backToVolunteer = await donor.req('POST', `/api/requests/${requestId}/collection-method`, {
+    collectionMethod: 'volunteer_delivery',
+  });
+  check('donor changes method back before ready', backToVolunteer.status === 200, `status ${backToVolunteer.status}`);
+  const badMethod = await welfare.req('POST', `/api/requests/${requestId}/collection-method`, {
+    collectionMethod: 'teleport',
+  });
+  check('invalid collection method rejected', badMethod.status === 400, `status ${badMethod.status}`);
+
   const ready = await donor.req('POST', `/api/requests/${requestId}/ready`, {});
   check('donor marks ready + delivery task created',
-    ready.status === 200 && !!ready.data?.deliveryTaskId,
+    ready.status === 200 && !!ready.data?.deliveryTaskId && ready.data?.collectionMethod === 'volunteer_delivery',
     `status ${ready.status} task ${ready.data?.deliveryTaskId}`);
   const taskId = ready.data?.deliveryTaskId;
 
+  const lockedChange = await welfare.req('POST', `/api/requests/${requestId}/collection-method`, {
+    collectionMethod: 'organization_direct',
+  });
+  check('method change locked after ready (409)', lockedChange.status === 409, `status ${lockedChange.status}`);
+
+  // Welfare must NOT verify a volunteer-delivery pickup: 409, code not
+  // consumed, task still available for a volunteer to claim.
+  const welfareCode = await donorCode(donor, requestId);
+  const welfareVerify = await welfare.req('POST', '/api/pickups/verify', { requestId, code: welfareCode });
+  check('welfare verify blocked for volunteer delivery (409)',
+    welfareVerify.status === 409 &&
+      String(welfareVerify.data?.error || '').includes('assigned volunteer verifies'),
+    `status ${welfareVerify.status} ${welfareVerify.text.slice(0, 120)}`);
+  const codeAfterBlock = await donorCode(donor, requestId);
+  check('pickup code not consumed by blocked welfare verify',
+    !!codeAfterBlock && codeAfterBlock === welfareCode);
+
   const avail = await volunteer.req('GET', '/api/volunteer/tasks');
   const availableTask = (avail.data?.availableTasks || []).find((t) => t.id === taskId);
-  check('volunteer sees available task with map coords + estimate',
+  check('task still available after blocked welfare verify, with map coords + estimate',
     !!availableTask && !!availableTask.pickupCoords && !!availableTask.dropoffCoords &&
     availableTask.estimatedDistanceKm != null,
     `found ${!!availableTask}`);
@@ -201,10 +236,21 @@ async function main() {
   check('organization received delivery notifications',
     (notifications.data?.notifications || []).some((n) => String(n.type || '').startsWith('delivery_')));
 
-  // Regenerated code: old code dies, new code works (welfare self-pickup).
+  // Direct collection: ready creates NO volunteer task, welfare verifies.
+  // (Also covers regenerated code: old code dies, new code works.)
   const regenDonation = await makeDonation(donor, 'Regen Rice', 10);
-  const regenFlow = await requestAndAccept(donor, welfare, regenDonation.id, 10);
-  await donor.req('POST', `/api/requests/${regenFlow.requestId}/ready`, {});
+  const regenFlow = await requestAndAccept(donor, welfare, regenDonation.id, 10, 'organization_direct');
+  check('direct request carries organization_direct method',
+    regenFlow.reqRes.data?.request?.collectionMethod === 'organization_direct',
+    `method ${regenFlow.reqRes.data?.request?.collectionMethod}`);
+  const directReady = await donor.req('POST', `/api/requests/${regenFlow.requestId}/ready`, {});
+  check('direct ready: no delivery task',
+    directReady.status === 200 && directReady.data?.collectionMethod === 'organization_direct' &&
+      !directReady.data?.deliveryTaskId,
+    `status ${directReady.status} task ${directReady.data?.deliveryTaskId}`);
+  const availDirect = await volunteer.req('GET', '/api/volunteer/tasks');
+  check('no available volunteer task for direct collection',
+    !(availDirect.data?.availableTasks || []).some((t) => t.requestId === regenFlow.requestId));
   const oldCode = await donorCode(donor, regenFlow.requestId);
   const regen = await donor.req('POST', `/api/requests/${regenFlow.requestId}/ready`, { regenerate: true });
   const newCode = await donorCode(donor, regenFlow.requestId);
@@ -213,7 +259,15 @@ async function main() {
   const oldVerify = await welfare.req('POST', '/api/pickups/verify', { requestId: regenFlow.requestId, code: oldCode });
   check('old code invalid after regeneration', oldVerify.status === 400, `status ${oldVerify.status}`);
   const newVerify = await welfare.req('POST', '/api/pickups/verify', { requestId: regenFlow.requestId, code: newCode });
-  check('new code verifies', newVerify.status === 200, `status ${newVerify.status}`);
+  check('welfare verifies direct-collection pickup', newVerify.status === 200, `status ${newVerify.status}`);
+  const directDist = await welfare.req('POST', '/api/welfare/distributions', {
+    donationId: regenDonation.id, quantityDistributed: 10, beneficiaries: 10,
+    location: '[TEST] Community kitchen, Gulshan-e-Iqbal', area: 'Gulshan-e-Iqbal',
+    method: 'community_kitchen', notes: '[TEST] Direct distribution.',
+  });
+  check('direct distribution recorded', [200, 201].includes(directDist.status), `status ${directDist.status}`);
+  const directComplete = await welfare.req('POST', `/api/requests/${regenFlow.requestId}/complete`, { distributedCount: 10 });
+  check('direct donation completed', directComplete.status === 200, `status ${directComplete.status}`);
 
   // Rejected request.
   const rejDonation = await makeDonation(donor, 'Reject Soup', 10);

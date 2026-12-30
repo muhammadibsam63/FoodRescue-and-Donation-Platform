@@ -17,7 +17,7 @@ import {
 } from '@fortawesome/free-solid-svg-icons';
 import { useFetch } from '@/hooks/useFetch';
 import { apiFetch } from '@/utils/api';
-import { categoryImage, unitLabel } from '@/lib/constants';
+import { categoryImage, normalizeCollectionMethod, unitLabel } from '@/lib/constants';
 import { formatDateTime, formatQuantity, formatShortDateTime, timeUntil } from '@/utils/format';
 import Icon from '@/components/ui/Icon';
 import PageHeader from '@/components/dashboard/PageHeader';
@@ -30,6 +30,7 @@ import FoodImage from '@/components/ui/FoodImage';
 import Tabs from '@/components/ui/Tabs';
 import { TableSkeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
+import { CollectionMethodBadge, CollectionMethodControl } from '@/components/CollectionMethod';
 
 function stepsFor(item) {
   const d = item.donation;
@@ -55,7 +56,7 @@ function stepsFor(item) {
   ];
 }
 
-function PickupCard({ item, onReady, busy }) {
+function PickupCard({ item, onReady, busy, onChanged }) {
   const toast = useToast();
   const [qr, setQr] = useState('');
   const [copied, setCopied] = useState(false);
@@ -105,6 +106,7 @@ function PickupCard({ item, onReady, busy }) {
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-display text-[17px] font-bold text-ink">{d?.title || 'Donation'}</h3>
               {expired ? <Badge tone="amber">Code expired</Badge> : <StatusBadge status={item.status} />}
+              <CollectionMethodBadge method={item.collectionMethod} />
               {d?.status ? <StatusBadge status={d.status} /> : null}
               {item.delivery ? (
                 <Badge tone={item.delivery.status === 'completed' ? 'dark' : 'mint'}>
@@ -151,6 +153,15 @@ function PickupCard({ item, onReady, busy }) {
               </p>
             ) : null}
 
+            <div className="mt-4">
+              <CollectionMethodControl
+                requestId={item.requestId}
+                method={item.collectionMethod}
+                canChange={item.kind === 'awaiting_ready'}
+                onChanged={onChanged}
+              />
+            </div>
+
             {item.kind === 'awaiting_ready' ? (
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <Button className="min-h-11" onClick={() => onReady(item.requestId)} loading={busy}>
@@ -158,7 +169,9 @@ function PickupCard({ item, onReady, busy }) {
                   {busy ? 'Generating code…' : 'Mark ready for pickup'}
                 </Button>
                 <p className="max-w-sm text-xs leading-relaxed text-muted">
-                  This creates a one-time pickup code and notifies the organization that the food is ready.
+                  {normalizeCollectionMethod(item.collectionMethod) === 'organization_direct'
+                    ? 'This creates a one-time pickup code for the organization to verify at handover. No volunteer task is created.'
+                    : 'This creates a one-time pickup code and a volunteer delivery task. The assigned volunteer verifies the code at pickup.'}
                 </p>
               </div>
             ) : null}
@@ -240,7 +253,9 @@ function PickupCard({ item, onReady, busy }) {
               </p>
               <p className="mt-2 flex items-start gap-1.5 rounded-xl bg-white/10 px-3 py-2.5 text-[11px] leading-relaxed text-white/80">
                 <Icon icon={faClock} className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                Show this code or QR at handover. The organization enters it in Pickup Verification. It works only once.
+                {normalizeCollectionMethod(item.collectionMethod) === 'organization_direct'
+                  ? 'Show this code or QR at handover. The organization enters it in Pickup Verification. It works only once.'
+                  : 'Show this code or QR to the assigned volunteer at pickup. The volunteer verifies it. It works only once.'}
               </p>
             </div>
           </div>
@@ -336,7 +351,7 @@ export default function DonorPickupsPage() {
       ) : (
         <Stagger depKey={tab} className="space-y-4">
           {filtered.map((item) => (
-            <PickupCard key={`${item.kind}-${item._id || item.requestId}`} item={item} onReady={markReady} busy={busyId === item.requestId} />
+            <PickupCard key={`${item.kind}-${item._id || item.requestId}`} item={item} onReady={markReady} busy={busyId === item.requestId} onChanged={() => reload()} />
           ))}
         </Stagger>
       )}

@@ -4,7 +4,7 @@ import Donation from '@/models/Donation';
 import DonationRequest from '@/models/DonationRequest';
 import WelfareOrganization from '@/models/WelfareOrganization';
 import { requireUser, ok, fail, readJson, handleError, checkRate, zodFail } from '@/lib/api';
-import { NOTIFICATION_TYPES } from '@/lib/constants';
+import { NOTIFICATION_TYPES, normalizeCollectionMethod } from '@/lib/constants';
 import { notify } from '@/lib/notifications';
 import { deliveryTaskFields, rebindPickupToVolunteer } from '@/lib/delivery';
 import {
@@ -79,6 +79,12 @@ export async function POST(req) {
     if (!request) return fail('Request not found.', 404);
     if (request.status !== 'approved') {
       return fail('Only an accepted request can be assigned to a volunteer.', 409);
+    }
+    if (normalizeCollectionMethod(request.collectionMethod) === 'organization_direct') {
+      return fail(
+        'Organization collects directly is selected for this request, so no volunteer task can be assigned. Change the collection method before the donation is marked ready if a volunteer should collect it.',
+        409
+      );
     }
 
     const donation = await Donation.findById(request.donation).lean();

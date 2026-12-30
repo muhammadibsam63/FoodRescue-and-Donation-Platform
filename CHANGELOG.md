@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.2.0 — 2026-12-30 (collection method correction)
+- New `collectionMethod` on donation requests: `volunteer_delivery`
+  (default; legacy requests without a value read as volunteer delivery)
+  or `organization_direct`, chosen in the welfare request form and
+  changeable by donor/organization before the donation is marked ready
+  (locked after ready or once a volunteer claims; admin excepted), with
+  audit fields, activity log and other-party notification.
+- Welfare pickup verification is now gated by method: for volunteer
+  delivery it returns 409 ("Volunteer delivery selected — the assigned
+  volunteer verifies the code at pickup") without consuming the code,
+  counting attempts, closing the task or changing statuses. Direct
+  collection keeps the existing welfare verify flow.
+- Mark ready respects the method: volunteer delivery publishes exactly
+  one delivery task (code unassigned until claim); direct collection
+  creates no task and closes any unclaimed task with an explicit
+  method-change audit note. Response includes `collectionMethod` and
+  `deliveryTaskId` (null for direct).
+- Self-heal/closure classification respects the method: picked_up/
+  completed is only an organization self-pickup for direct collection;
+  for volunteer delivery it closes as donation_closed with "Closed
+  without volunteer completion (legacy)". Legacy self-pickup closures
+  with no explicit method show "Classification recorded by system before
+  collection method was introduced." in volunteer history; no legacy
+  donation/request status was rewritten.
+- UI: method selector in request form, method badges + change controls
+  on donor incoming requests/pickup status and welfare accepted/pickup
+  management, volunteer-task status and explanation instead of a Verify
+  button for volunteer delivery (white + green, basic English).
+
 ## 2.1.0 — 2026-12-30 (delivery marketplace + image upload)
 - Image upload works on serverless: Cloudinary when configured, otherwise
   Vercel Blob (stores foodbridge-images / foodbridge-demo-images connected).

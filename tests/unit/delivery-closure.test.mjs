@@ -31,8 +31,14 @@ test('only pre-collection tasks can be closed by organization self-pickup', () =
 
 test('donation status maps to the right closure type', () => {
   assert.deepEqual(DONATION_CLOSED_STATUSES, ['picked_up', 'completed', 'cancelled', 'expired', 'rejected']);
-  assert.equal(closureTypeForDonationStatus('picked_up'), 'organization_self_pickup');
-  assert.equal(closureTypeForDonationStatus('completed'), 'organization_self_pickup');
+  // picked_up/completed is only a self-pickup for direct collection.
+  assert.equal(closureTypeForDonationStatus('picked_up', 'organization_direct'), 'organization_self_pickup');
+  assert.equal(closureTypeForDonationStatus('completed', 'organization_direct'), 'organization_self_pickup');
+  // Volunteer delivery (and legacy missing method) never assumes self-pickup.
+  assert.equal(closureTypeForDonationStatus('picked_up', 'volunteer_delivery'), 'donation_closed');
+  assert.equal(closureTypeForDonationStatus('completed', 'volunteer_delivery'), 'donation_closed');
+  assert.equal(closureTypeForDonationStatus('picked_up'), 'donation_closed');
+  assert.equal(closureTypeForDonationStatus('completed', undefined), 'donation_closed');
   assert.equal(closureTypeForDonationStatus('cancelled'), 'donation_closed');
   assert.equal(closureTypeForDonationStatus('expired'), 'donation_closed');
   assert.equal(closureTypeForDonationStatus('rejected'), 'donation_closed');
@@ -42,6 +48,14 @@ test('donation status maps to the right closure type', () => {
   }
   assert.equal(closureNoteFor('organization_self_pickup'), 'Organization collected directly — task closed');
   assert.equal(closureNoteFor('donation_closed', 'expired'), 'Donation expired — task closed');
+  assert.equal(
+    closureNoteFor('donation_closed', 'completed', 'volunteer_delivery'),
+    'Closed without volunteer completion (legacy)'
+  );
+  assert.equal(
+    closureNoteFor('donation_closed', 'picked_up'),
+    'Closed without volunteer completion (legacy)'
+  );
 });
 
 test('closure update keeps status cancelled and stamps closure fields + history', () => {
@@ -113,6 +127,12 @@ test('shapeAssignment labels self-pickup closures distinctly and hides contacts'
   assert.equal(shaped.closureType, 'organization_self_pickup');
   assert.equal(shaped.closedAt, closedAt);
   assert.equal(shaped.closedByOrganization, true);
+  assert.equal(shaped.collectionMethod, 'volunteer_delivery');
+  assert.equal(shaped.collectionMethodExplicit, false);
+  assert.equal(
+    shaped.correctionNote,
+    'Classification recorded by system before collection method was introduced.'
+  );
   assert.equal(shaped.donation.pickupAddress, '');
   assert.equal(shaped.donor.phone, '');
   assert.equal(shaped.organization.phone, '');

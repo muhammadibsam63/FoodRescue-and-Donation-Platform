@@ -7,7 +7,12 @@ import VolunteerAssignment from '@/models/VolunteerAssignment';
 import VolunteerProfile from '@/models/VolunteerProfile';
 import { requireUser, ok, fail, readJson, handleError, checkRate, zodFail } from '@/lib/api';
 import { verifyPickupSchema } from '@/lib/validation';
-import { NOTIFICATION_TYPES } from '@/lib/constants';
+import {
+  NOTIFICATION_TYPES,
+  WELFARE_VERIFY_BLOCKED_MESSAGE,
+  normalizeCollectionMethod,
+  welfareCanVerifyPickup,
+} from '@/lib/constants';
 import { notify } from '@/lib/notifications';
 import { logActivity } from '@/lib/activity';
 import { transitionUpdate } from '@/lib/lifecycle';
@@ -65,6 +70,31 @@ export async function POST(req) {
 
     let verification;
     let method = 'code';
+    let collectionMethod = 'organization_direct';
+
+    // Collection-method gate: welfare self-verification is only for
+    // organization_direct. For volunteer_delivery (including legacy
+    // requests with no method stored) the assigned volunteer verifies, so
+    // reject BEFORE checking/consuming the code, counting attempts, closing
+    // any task, or changing any status.
+    async function welfareMethodGate(requestId) {
+      if (isVolunteer) return null;
+      const gateRequest = await DonationRequest.findById(requestId)
+        .select('collectionMethod')
+        .lean();
+      collectionMethod = normalizeCollectionMethod(gateRequest?.collectionMethod);
+      if (welfareCanVerifyPickup(collectionMethod)) return null;
+      await logActivity({
+        actor: auth.user,
+        action: 'pickup.verify_blocked_method',
+        entityType: 'DonationRequest',
+        entityId: requestId,
+        description: 'Welfare pickup verification blocked: volunteer delivery selected',
+        meta: { collectionMethod, requestId: String(requestId) },
+        req,
+      });
+      return fail(WELFARE_VERIFY_BLOCKED_MESSAGE, 409, { collectionMethod });
+    }
 
     if (token) {
       method = 'qr';
@@ -79,6 +109,8 @@ export async function POST(req) {
       if (isVolunteer && String(verification.volunteer || '') !== auth.user.id) {
         return fail('This pickup is assigned to a different volunteer.', 403);
       }
+      const tokenGate = await welfareMethodGate(verification.request);
+      if (tokenGate) return tokenGate;
       if (!verifyPickupSecret('token', token, verification)) {
         return fail('This QR code is not valid. Ask the donor to show a new pickup code.', 400);
       }
@@ -91,6 +123,8 @@ export async function POST(req) {
       if (!verification) {
         return fail('The donor has not marked this donation ready for pickup yet. Ask the donor to generate the pickup code first.', 409);
       }
+      const codeGate = await welfareMethodGate(requestId);
+      if (codeGate) return codeGate;
       if (isVolunteer) {
         const assignment = await VolunteerAssignment.findOne({
           request: requestId,
@@ -193,13 +227,13 @@ export async function POST(req) {
 
     await DonationRequest.updateOne({ _id: verification.request }, { $set: { pickedUpAt: now } });
 
-    // Welfare self-verification means the organization collected the food
-    // itself: close any pre-collection delivery task (unclaimed marketplace
-    // or claimed by a volunteer, who is notified) so it does not linger as
-    // "available" forever. A volunteer verifying their own pickup leaves
-    // the task open to be marked collected/delivered. Closure failure must
-    // not undo the verified pickup; stale available tasks also self-heal
-    // on the next volunteer task load.
+    // Welfare self-verification only happens for organization_direct (the
+    // gate above blocks volunteer delivery), so the organization collected
+    // the food itself: close any pre-collection delivery task explicitly.
+    // A volunteer verifying their own pickup leaves the task open to be
+    // marked collected/delivered. Closure failure must not undo the
+    // verified pickup; stale available tasks also self-heal on the next
+    // volunteer task load.
     let deliveryTaskClosure = null;
     if (!isVolunteer) {
       try {
@@ -207,6 +241,8 @@ export async function POST(req) {
           requestId: verification.request,
           actor: auth.user,
           now,
+          closureType: 'organization_self_pickup',
+          collectionMethod,
           donationTitle: donation.title,
         });
         if (result.task) {
@@ -252,6 +288,7 @@ export async function POST(req) {
       verifiedBy: auth.user.name,
       donation: { _id: String(donation._id), title: donation.title, status: donation.status },
       requestId: String(verification.request),
+      collectionMethod: isVolunteer ? 'volunteer_delivery' : collectionMethod,
       deliveryTask: deliveryTaskClosure,
       message: 'Pickup verified. The donation is now marked as picked up. Record the distribution when it is handed to beneficiaries.',
     });

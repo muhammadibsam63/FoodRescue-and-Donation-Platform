@@ -10,6 +10,8 @@ import { expireStaleDonations, statusHistoryEntry } from '@/lib/lifecycle';
 import { notify } from '@/lib/notifications';
 import { logActivity } from '@/lib/activity';
 import { serialize } from '@/lib/serialize';
+import { collectionMethodShape } from '@/lib/shapes';
+import { collectionMethodLabel } from '@/lib/constants';
 
 export const dynamic = 'force-dynamic';
 
@@ -72,6 +74,10 @@ export async function POST(req, { params }) {
             pickupContactName: data.pickupContactName,
             pickupContactPhone: data.pickupContactPhone,
             vehicleType: data.vehicleType || '',
+            collectionMethod: data.collectionMethod,
+            collectionMethodSetBy: auth.user.id,
+            collectionMethodSetAt: new Date(),
+            correctionNote: '',
             status: 'pending',
             donorResponseNote: '',
             respondedAt: null,
@@ -95,7 +101,10 @@ export async function POST(req, { params }) {
         pickupContactName: data.pickupContactName,
         pickupContactPhone: data.pickupContactPhone,
         vehicleType: data.vehicleType || '',
-          status: 'pending',
+        collectionMethod: data.collectionMethod,
+        collectionMethodSetBy: auth.user.id,
+        collectionMethodSetAt: new Date(),
+        status: 'pending',
         });
       } catch (createError) {
         if (createError?.code === 11000) {
@@ -127,7 +136,7 @@ export async function POST(req, { params }) {
     await notify(donation.donor, {
       type: NOTIFICATION_TYPES.REQUEST_NEW,
       title: 'New donation request',
-      message: `${org.orgName} requested ${data.requestedQuantity} ${unitLabel(donation.quantityUnit, true)} of "${donation.title}". Review it in Incoming Requests.`,
+      message: `${org.orgName} requested ${data.requestedQuantity} ${unitLabel(donation.quantityUnit, true)} of "${donation.title}" (${collectionMethodLabel(data.collectionMethod)}). Review it in Incoming Requests.`,
       link: '/donor/requests',
     });
 
@@ -137,11 +146,11 @@ export async function POST(req, { params }) {
       entityType: 'DonationRequest',
       entityId: request._id,
       description: `${org.orgName} requested "${donation.title}" (${data.requestedQuantity} ${unitLabel(donation.quantityUnit, true)})`,
-      meta: { donationId: String(donation._id) },
+      meta: { donationId: String(donation._id), collectionMethod: data.collectionMethod },
       req,
     });
 
-    return ok({ request: serialize(request), message: 'Request sent. The donor will review it and you will get a notification.' }, { status: 201 });
+    return ok({ request: { ...serialize(request), ...collectionMethodShape(request) }, message: 'Request sent. The donor will review it and you will get a notification.' }, { status: 201 });
   } catch (error) {
     return handleError(error);
   }
@@ -173,6 +182,7 @@ export async function GET(req, { params }) {
       if (!revealPhone) delete base.pickupContactPhone;
       return {
         ...base,
+        ...collectionMethodShape(r),
         organization: org
           ? serialize({
               orgName: org.orgName,

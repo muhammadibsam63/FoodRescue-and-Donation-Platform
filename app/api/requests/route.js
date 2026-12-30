@@ -9,6 +9,7 @@ import { requireUser, ok, handleError, escapeRegex, parsePagination } from '@/li
 import { REQUEST_STATUSES } from '@/lib/constants';
 import { expireStaleDonations, expirePickupCodes } from '@/lib/lifecycle';
 import { serialize } from '@/lib/serialize';
+import { collectionMethodShape } from '@/lib/shapes';
 
 export const dynamic = 'force-dynamic';
 
@@ -126,6 +127,7 @@ export async function GET(req) {
         pickupContactName: r.pickupContactName,
         pickupContactPhone: isStaff || (isDonor && ['approved','completed'].includes(r.status)) || (isWelfare && ['approved','completed'].includes(r.status)) ? r.pickupContactPhone : undefined,
         vehicleType: r.vehicleType || '',
+        ...collectionMethodShape(r),
         donorResponseNote: r.donorResponseNote || '',
         distributionNotes: r.distributionNotes || '',
         distributedCount: r.distributedCount ?? null,

@@ -6,6 +6,7 @@ import WelfareOrganization from '@/models/WelfareOrganization';
 import PickupVerification from '@/models/PickupVerification';
 import { requireUser, ok, fail, handleError } from '@/lib/api';
 import { serialize } from '@/lib/serialize';
+import { collectionMethodShape } from '@/lib/shapes';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,6 +39,7 @@ export async function GET(req, { params }) {
     return ok({
       request: serialize({
         ...request,
+        ...collectionMethodShape(request),
         pickupContactPhone: isOwnerDonor && request.status === 'pending' ? undefined : request.pickupContactPhone,
         donation: donation
           ? {

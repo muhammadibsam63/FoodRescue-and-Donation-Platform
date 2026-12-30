@@ -17,7 +17,7 @@ import {
   faUser,
 } from '@fortawesome/free-solid-svg-icons';
 import { useFetch } from '@/hooks/useFetch';
-import { categoryImage, unitLabel } from '@/lib/constants';
+import { categoryImage, normalizeCollectionMethod, unitLabel } from '@/lib/constants';
 import { formatQuantity, formatShortDateTime, relativeTime, timeUntil } from '@/utils/format';
 import Icon from '@/components/ui/Icon';
 import PageHeader from '@/components/dashboard/PageHeader';
@@ -39,6 +39,7 @@ import {
 } from '@/components/volunteer/ops';
 import { apiFetch } from '@/utils/api';
 import { useToast } from '@/components/ui/Toast';
+import { CollectionMethodBadge, CollectionMethodControl } from '@/components/CollectionMethod';
 
 function stepsFor(d) {
   const ready = ['ready_for_pickup', 'picked_up', 'completed'].includes(d?.status);
@@ -313,6 +314,7 @@ export default function WelfareAcceptedPage() {
                       </div>
                       <div className="flex shrink-0 flex-col items-end gap-1.5">
                         <StatusBadge status={d?.status} />
+                        <CollectionMethodBadge method={r.collectionMethod} />
                         {ready && d?.pickupWindowEnd ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-softemerald">
                             <Icon icon={faClock} className="h-3 w-3" />
@@ -368,6 +370,14 @@ export default function WelfareAcceptedPage() {
                         {r.donorResponseNote}
                       </p>
                     ) : null}
+                    <div className="mt-3">
+                      <CollectionMethodControl
+                        requestId={r._id}
+                        method={r.collectionMethod}
+                        canChange={d?.status === 'accepted'}
+                        onChanged={() => reload()}
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -377,9 +387,11 @@ export default function WelfareAcceptedPage() {
                     <span>
                       {d?.status === 'accepted' && 'Waiting for the donor to mark it ready and generate the one-time pickup code.'}
                       {ready &&
-                        (v && ['active', 'expired'].includes(v.status)
-                          ? 'Donor marked it ready. Verify the pickup with the code or QR at handover.'
-                          : 'The donation is ready for pickup.')}
+                        (normalizeCollectionMethod(r.collectionMethod) === 'volunteer_delivery'
+                          ? 'Volunteer delivery selected — the assigned volunteer verifies the code at pickup.'
+                          : v && ['active', 'expired'].includes(v.status)
+                            ? 'Donor marked it ready. Your organization collects directly: verify the pickup with the code or QR at handover.'
+                            : 'The donation is ready for pickup.')}
                       {pickedUp && 'Pickup verified. Record how the food was distributed to complete the donation.'}
                       {completed && 'Completed. Distribution was recorded.'}
                     </span>
@@ -388,7 +400,8 @@ export default function WelfareAcceptedPage() {
                     <Button href="/welfare/pickups" variant="outline" size="sm" className="min-h-10">
                       Pickup management
                     </Button>
-                    {d?.status === 'ready_for_pickup' ? (
+                    {d?.status === 'ready_for_pickup' &&
+                    normalizeCollectionMethod(r.collectionMethod) === 'organization_direct' ? (
                       <Button href="/welfare/verify" size="sm" className="min-h-10">
                         <Icon icon={faQrcode} className="h-4 w-4" />
                         Verify pickup
@@ -402,7 +415,8 @@ export default function WelfareAcceptedPage() {
                   </div>
                 </div>
 
-                {!['picked_up', 'completed', 'cancelled', 'expired'].includes(d?.status) ? (
+                {!['picked_up', 'completed', 'cancelled', 'expired'].includes(d?.status) &&
+                normalizeCollectionMethod(r.collectionMethod) === 'volunteer_delivery' ? (
                   <AssignVolunteer
                     request={r}
                     volunteers={volunteers}

@@ -32,6 +32,7 @@ import Tabs from '@/components/ui/Tabs';
 import { Textarea } from '@/components/ui/primitives';
 import { TableSkeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
+import { CollectionMethodBadge, CollectionMethodControl } from '@/components/CollectionMethod';
 
 const TABS = [
   { value: 'pending', label: 'Pending' },
@@ -135,6 +136,7 @@ export default function IncomingRequestsPage() {
                         {r.organization?.area || 'Karachi'}
                       </Badge>
                       <StatusBadge status={r.status} />
+                      <CollectionMethodBadge method={r.collectionMethod} />
                     </div>
                     {r.organization?.capacityPerDay ? (
                       <p className="mt-1 flex items-center gap-1.5 text-xs text-muted">
@@ -192,6 +194,17 @@ export default function IncomingRequestsPage() {
                         <span> · Phone number is shared after you accept</span>
                       )}
                     </p>
+
+                    {['pending', 'approved'].includes(r.status) ? (
+                      <div className="mt-3">
+                        <CollectionMethodControl
+                          requestId={r._id}
+                          method={r.collectionMethod}
+                          canChange={['available', 'requested', 'accepted'].includes(r.donation?.status)}
+                          onChanged={() => reload()}
+                        />
+                      </div>
+                    ) : null}
 
                     {r.donorResponseNote ? (
                       <p className="mt-2 text-[13px] leading-relaxed text-muted">

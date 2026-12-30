@@ -6,8 +6,14 @@ import PickupVerification from '@/models/PickupVerification';
 import Distribution from '@/models/Distribution';
 import WelfareOrganization from '@/models/WelfareOrganization';
 import { requireUser, ok, fail, readJson, handleError, checkRate, zodFail } from '@/lib/api';
-import { requestRespondSchema, completeDistributionSchema } from '@/lib/validation';
-import { NOTIFICATION_TYPES } from '@/lib/constants';
+import { requestRespondSchema, completeDistributionSchema, collectionMethodChangeSchema } from '@/lib/validation';
+import {
+  NOTIFICATION_TYPES,
+  canChangeCollectionMethod,
+  collectionMethodLabel,
+  normalizeCollectionMethod,
+} from '@/lib/constants';
+import { collectionMethodShape } from '@/lib/shapes';
 import { generatePickupCode, randomToken } from '@/lib/auth';
 import { notify, notifyMany } from '@/lib/notifications';
 import { logActivity } from '@/lib/activity';
@@ -15,7 +21,12 @@ import { serialize } from '@/lib/serialize';
 import { statusHistoryEntry, transitionUpdate } from '@/lib/lifecycle';
 import { pickupSecretFields } from '@/lib/pickupSecurity';
 import VolunteerAssignment from '@/models/VolunteerAssignment';
-import { closeDeliveryTaskOnCompletion, ensureDeliveryTask } from '@/lib/delivery';
+import {
+  METHOD_CHANGED_CLOSURE_NOTE,
+  closeDeliveryTaskForSelfPickup,
+  closeDeliveryTaskOnCompletion,
+  ensureDeliveryTask,
+} from '@/lib/delivery';
 
 // If no pending requests remain on a donation that is marked "requested", make it available again.
 async function syncDonationRequestedStatus(donationId, actor = null) {
@@ -28,17 +39,41 @@ async function syncDonationRequestedStatus(donationId, actor = null) {
   }
 }
 
-// Publish/return the delivery task for a ready request. A failure here must
-// not block the pickup code, so it is logged and reported as null fields.
+// Publish/return the delivery task for a ready request, respecting the
+// collection method: volunteer_delivery gets exactly one task (idempotent,
+// code stays unassigned until a volunteer claims it); organization_direct
+// gets no task, and any unclaimed task left over is closed with an explicit
+// method-change audit note. A failure here must not block the pickup code,
+// so it is logged and reported as null fields.
 async function deliveryTaskFor(request, donation, actor) {
+  const collectionMethod = normalizeCollectionMethod(request.collectionMethod);
   try {
+    if (collectionMethod === 'organization_direct') {
+      const existing = await VolunteerAssignment.findOne({
+        request: request._id,
+        status: 'available',
+      })
+        .select('_id')
+        .lean();
+      if (existing) {
+        await closeDeliveryTaskForSelfPickup({
+          requestId: request._id,
+          actor,
+          closureType: 'organization_self_pickup',
+          collectionMethod,
+          note: METHOD_CHANGED_CLOSURE_NOTE,
+          donationTitle: donation.title,
+        });
+      }
+      return { collectionMethod, deliveryTaskId: null, deliveryTaskStatus: null };
+    }
     const task = await ensureDeliveryTask({ request, donation, actor });
     return task
-      ? { deliveryTaskId: String(task._id), deliveryTaskStatus: task.status }
-      : { deliveryTaskId: null, deliveryTaskStatus: null };
+      ? { collectionMethod, deliveryTaskId: String(task._id), deliveryTaskStatus: task.status }
+      : { collectionMethod, deliveryTaskId: null, deliveryTaskStatus: null };
   } catch (error) {
-    console.error('[delivery] ensureDeliveryTask failed:', error.message);
-    return { deliveryTaskId: null, deliveryTaskStatus: null };
+    console.error('[delivery] delivery task sync failed:', error.message);
+    return { collectionMethod, deliveryTaskId: null, deliveryTaskStatus: null };
   }
 }
 
@@ -266,12 +301,19 @@ async function markReadyForPickup(req, user, request, donation) {
 
   await DonationRequest.updateOne({ _id: request._id }, { $set: { readyAt: request.readyAt || now } });
 
+  const collectionMethod = normalizeCollectionMethod(request.collectionMethod);
   await notify(request.organization, {
     type: NOTIFICATION_TYPES.PICKUP_READY,
     title: regenerated ? 'New pickup code generated' : 'Donation ready for pickup',
     message: regenerated
-      ? `The donor generated a new pickup code for "${donation.title}". The old code and QR no longer work. Collect it during the pickup window and enter the new 6-digit code or scan the new QR at handover.`
-      : `"${donation.title}" is ready for pickup in ${donation.pickupArea}. Collect it during the pickup window and enter the donor's 6-digit code or scan the QR code at handover.`,
+      ? `The donor generated a new pickup code for "${donation.title}". The old code and QR no longer work. ${
+          collectionMethod === 'organization_direct'
+            ? 'Collect it during the pickup window and enter the new 6-digit code or scan the new QR at handover.'
+            : 'The assigned volunteer verifies the new code at pickup.'
+        }`
+      : collectionMethod === 'organization_direct'
+        ? `"${donation.title}" is ready for pickup in ${donation.pickupArea}. Your organization collects it directly: collect during the pickup window and enter the donor's 6-digit code or scan the QR code at handover.`
+        : `"${donation.title}" is ready for pickup in ${donation.pickupArea}. Volunteer delivery is selected: a volunteer will claim the delivery task and verify the pickup code at the donor.`,
     link: '/welfare/pickups',
   });
 
@@ -281,7 +323,7 @@ async function markReadyForPickup(req, user, request, donation) {
     entityType: 'Donation',
     entityId: donation._id,
     description: `Marked "${donation.title}" ready for pickup`,
-    meta: { requestId: String(request._id), regenerated },
+    meta: { requestId: String(request._id), regenerated, collectionMethod },
     req,
   });
 
@@ -292,7 +334,9 @@ async function markReadyForPickup(req, user, request, donation) {
     ...(await deliveryTaskFor(request, donation, user)),
     message: regenerated
       ? 'A new pickup code was generated. The old code no longer works.'
-      : 'Donation marked ready for pickup. Show the pickup code or QR to the organization at handover.',
+      : collectionMethod === 'organization_direct'
+        ? 'Donation marked ready for pickup. The organization collects directly — show the pickup code or QR to the organization at handover.'
+        : 'Donation marked ready for pickup. Volunteer delivery is selected — a volunteer can now claim the delivery task and will verify the code at pickup.',
   });
 }
 
@@ -341,7 +385,7 @@ async function completeDistribution(req, user, request) {
     // delivery task left open by an earlier completion path.
     let deliveryTaskStatus = null;
     try {
-      const result = await closeDeliveryTaskOnCompletion({ requestId: request._id, actor: user, now });
+      const result = await closeDeliveryTaskOnCompletion({ requestId: request._id, actor: user, now, collectionMethod: request.collectionMethod });
       deliveryTaskStatus = result.task?.status || null;
     } catch (error) {
       console.error('[delivery] task close-out on already-completed failed:', error.message);
@@ -397,9 +441,9 @@ async function completeDistribution(req, user, request) {
   }
 
   // Close out the delivery task: a delivered task's handover is confirmed
-  // by recording distribution; a pre-collection task (unclaimed marketplace
-  // or claimed) is closed as an organization self-pickup and any claimed
-  // volunteer is notified.
+  // by recording distribution; a pre-collection task is closed as an
+  // organization self-pickup only for direct collection, otherwise as
+  // closed without volunteer completion (legacy).
   let deliveryTaskStatus = null;
   try {
     const result = await closeDeliveryTaskOnCompletion({
@@ -407,6 +451,7 @@ async function completeDistribution(req, user, request) {
       actor: user,
       now,
       donationTitle: donation.title,
+      collectionMethod: request.collectionMethod,
     });
     deliveryTaskStatus = result.task?.status || null;
   } catch (error) {
@@ -437,13 +482,142 @@ async function completeDistribution(req, user, request) {
   });
 }
 
+// Change how the food is collected. Donor or organization may change it
+// while the request is pending/accepted and the donation is not ready yet
+// (and no volunteer has claimed a task); after ready or once claimed it is
+// locked (409) except for admin. Every change is audit-logged and the
+// other party is notified. An admin change after ready also syncs the
+// delivery task (publish for volunteer delivery, close for direct).
+async function changeCollectionMethod(req, user, request, donation) {
+  const { body, error } = await readJson(req);
+  if (error) return error;
+  const parsed = collectionMethodChangeSchema.safeParse(body);
+  if (!parsed.success) return zodFail(parsed.error);
+  const nextMethod = parsed.data.collectionMethod;
+  const previousMethod = normalizeCollectionMethod(request.collectionMethod);
+  const now = new Date();
+
+  if (nextMethod === previousMethod && request.collectionMethod === nextMethod) {
+    return ok({
+      request: { ...serialize(request), ...collectionMethodShape(request) },
+      collectionMethod: nextMethod,
+      unchanged: true,
+      message: `Collection method is already "${collectionMethodLabel(nextMethod)}".`,
+    });
+  }
+
+  const task = await VolunteerAssignment.findOne({
+    request: request._id,
+    status: { $ne: 'cancelled' },
+  })
+    .select('status volunteer')
+    .lean();
+  const allowed = canChangeCollectionMethod({
+    role: user.role,
+    requestStatus: request.status,
+    donationStatus: donation.status,
+    taskStatus: task?.status || null,
+  });
+  if (!allowed) {
+    return fail(
+      'Collection method is locked. It can only be changed before the donation is marked ready and before a volunteer claims the task. Ask an admin if it must change now.',
+      409
+    );
+  }
+
+  const query = { _id: request._id };
+  if (user.role !== 'admin') {
+    // Re-check the lock atomically: still pending/accepted, not ready.
+    query.status = { $in: ['pending', 'approved'] };
+    query.readyAt = null;
+  }
+  const updated = await DonationRequest.findOneAndUpdate(
+    query,
+    {
+      $set: {
+        collectionMethod: nextMethod,
+        collectionMethodSetBy: user.id,
+        collectionMethodSetAt: now,
+      },
+    },
+    { new: true }
+  );
+  if (!updated) {
+    return fail('Collection method is locked. Refresh the page to see the latest status.', 409);
+  }
+
+  // Admin change after ready: keep the delivery task in sync with the method.
+  let deliveryTaskId = task && task.status !== 'cancelled' ? String(task._id) : null;
+  let deliveryTaskStatus = task?.status || null;
+  if (donation.status === 'ready_for_pickup') {
+    const synced = await deliveryTaskFor(updated, donation, user);
+    deliveryTaskId = synced.deliveryTaskId;
+    deliveryTaskStatus = synced.deliveryTaskStatus;
+  }
+
+  const label = collectionMethodLabel(nextMethod);
+  const recipients =
+    user.role === 'admin'
+      ? [
+          { id: request.donor, link: '/donor/requests' },
+          { id: request.organization, link: '/welfare/pickups' },
+        ]
+      : user.role === 'donor'
+        ? [{ id: request.organization, link: '/welfare/pickups' }]
+        : [{ id: request.donor, link: '/donor/requests' }];
+  for (const recipient of recipients) {
+    await notify(recipient.id, {
+      type: NOTIFICATION_TYPES.COLLECTION_METHOD_CHANGED,
+      title: 'Collection method changed',
+      message: `Collection method for "${donation.title}" changed from "${collectionMethodLabel(previousMethod)}" to "${label}".`,
+      link: recipient.link,
+    });
+  }
+  await logActivity({
+    actor: user,
+    action: 'request.collection_method',
+    entityType: 'DonationRequest',
+    entityId: request._id,
+    description: `Changed collection method for "${donation.title}" from ${previousMethod} to ${nextMethod}`,
+    meta: { previousMethod, collectionMethod: nextMethod, donationId: String(donation._id) },
+    req,
+  });
+
+  return ok({
+    request: { ...serialize(updated), ...collectionMethodShape(updated) },
+    collectionMethod: nextMethod,
+    previousMethod,
+    deliveryTaskId,
+    deliveryTaskStatus,
+    message: `Collection method changed to "${label}". The other party was notified.`,
+  });
+}
+
 export async function POST(req, { params }) {
   const { id, action } = await params;
   if (!mongoose.isValidObjectId(id)) return fail('Request not found.', 404);
-  if (!['respond', 'ready', 'cancel', 'complete'].includes(action)) return fail('Unknown action.', 404);
+  if (!['respond', 'ready', 'cancel', 'complete', 'collection-method'].includes(action)) return fail('Unknown action.', 404);
 
   try {
     await connectDB();
+
+    if (action === 'collection-method') {
+      const auth = await requireUser(['donor', 'welfare', 'admin']);
+      if (auth.response) return auth.response;
+      const limited = checkRate(req, 'request-collection-method', { limit: 60, windowMs: 60 * 60 * 1000, key: auth.user.id });
+      if (limited) return limited;
+      const ownerQuery =
+        auth.user.role === 'donor'
+          ? { _id: id, donor: auth.user.id }
+          : auth.user.role === 'welfare'
+            ? { _id: id, organization: auth.user.id }
+            : { _id: id };
+      const request = await DonationRequest.findOne(ownerQuery);
+      if (!request) return fail('Request not found.', 404);
+      const donation = await Donation.findById(request.donation);
+      if (!donation) return fail('Donation not found.', 404);
+      return changeCollectionMethod(req, auth.user, request, donation);
+    }
 
     if (action === 'respond' || action === 'ready') {
       const auth = await requireUser(['donor']);

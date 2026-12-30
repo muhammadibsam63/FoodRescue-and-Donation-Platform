@@ -377,6 +377,8 @@ export function normalizeTask(raw = {}, options = {}) {
           (pick(assignment, 'closureType') || pick(raw, 'closureType')) !== 'donation_closed')
     ),
     cancelReason: pick(assignment, 'cancelReason') || pick(raw, 'cancelReason') || null,
+    collectionMethod: pick(assignment, 'collectionMethod') || pick(raw, 'collectionMethod') || null,
+    correctionNote: pick(assignment, 'correctionNote') || pick(raw, 'correctionNote') || null,
     deliveredAt: pick(assignment, 'deliveredAt') || pick(raw, 'deliveredAt') || null,
     cancelledAt: pick(assignment, 'cancelledAt') || pick(raw, 'cancelledAt') || null,
     closedAt:
@@ -656,6 +658,9 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                     ? 'This donation is no longer available for pickup, so the task was closed. No action is needed from you.'
                     : 'This task is closed and no action is needed from you.'}
                 {task.cancelReason ? ` ${task.cancelReason}` : ''}
+                {task.correctionNote ? (
+                  <span className="mt-1 block font-semibold">{task.correctionNote}</span>
+                ) : null}
               </span>
             </p>
           ) : (
