@@ -23,6 +23,7 @@ import {
   faLocationDot,
   faPaperPlane,
   faRobot,
+  faRotateRight,
   faShieldHalved,
   faTemperatureHalf,
   faTrashCan,
@@ -30,6 +31,7 @@ import {
   faUtensils,
   faWandMagicSparkles,
   faWheatAwn,
+  faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import {
   AREA_NAMES,
@@ -59,6 +61,9 @@ import { FormAlert } from '@/components/dashboard/blocks';
 
 const oneOf = (values, message) => z.string().refine((v) => values.includes(v), { message });
 
+export const MAX_DONATION_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
 const baseFields = {
   title: z.string().trim().min(4, 'Give the donation a clear title (at least 4 characters).').max(90, 'Title is too long.'),
   category: oneOf(CATEGORY_VALUES, 'Choose a food category.'),
@@ -71,6 +76,10 @@ const baseFields = {
   pickupWindowEnd: z.string().min(1, 'Enter when pickup must end.'),
   storageConditions: oneOf(STORAGE_VALUES, 'Choose how the food is stored.'),
   imageUrl: z.string().max(600, 'Image URL is too long.').optional(),
+  imageUrls: z
+    .array(z.string().max(600, 'Image URL is too long.'))
+    .max(MAX_DONATION_IMAGES, `You can add at most ${MAX_DONATION_IMAGES} images.`)
+    .optional(),
   pickupArea: oneOf(AREA_NAMES, 'Choose the pickup area in Karachi.'),
   pickupAddress: z.string().trim().min(8, 'Enter the full pickup address. It stays private until you accept a request.').max(240, 'Address is too long.'),
   specialInstructions: z.string().trim().max(500, 'Instructions are too long.').optional(),
@@ -147,6 +156,7 @@ function defaultsForNew(defaultArea) {
     pickupWindowEnd: localInput(end),
     storageConditions: 'ambient',
     imageUrl: '',
+    imageUrls: [],
     pickupArea: defaultArea || '',
     pickupAddress: '',
     specialInstructions: '',
@@ -209,10 +219,20 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
   const [formError, setFormError] = useState('');
   const [aiBusy, setAiBusy] = useState('');
   const [safety, setSafety] = useState(null);
-  const [uploading, setUploading] = useState(false);
   const [uploadNote, setUploadNote] = useState('');
   const [dragging, setDragging] = useState(false);
   const [previewValues, setPreviewValues] = useState(null);
+  const [pastedUrl, setPastedUrl] = useState('');
+  // Pending uploads: { id, file, name, previewUrl, status, progress, error }
+  // status is 'queued' | 'uploading' | 'error'. Finished uploads move into
+  // the form's imageUrls field; failed ones keep their File for Retry.
+  const [uploads, setUploads] = useState([]);
+  const uploadsRef = useRef([]);
+  const uploadIdRef = useRef(0);
+  const processingRef = useRef(false);
+  const xhrRefs = useRef(new Map());
+  const batchSuccessRef = useRef(0);
+  const pastedAppliedRef = useRef('');
   const fileRef = useRef(null);
 
   // Date defaults are filled after mount (below) so server and first client
@@ -221,6 +241,15 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
     ? {
         ...defaultsForNew(initial.pickupArea),
         ...initial,
+        imageUrls: (
+          Array.isArray(initial.imageUrls) && initial.imageUrls.length
+            ? initial.imageUrls
+            : initial.imageUrl
+              ? [initial.imageUrl]
+              : []
+        ).slice(0, MAX_DONATION_IMAGES),
+        imageUrl:
+          (Array.isArray(initial.imageUrls) && initial.imageUrls[0]) || initial.imageUrl || '',
         quantity: initial.quantity,
         allergens: Array.isArray(initial.allergens) ? initial.allergens.join(', ') : initial.allergens || '',
         packagingType: initial.packaging || initial.packagingType || '',
@@ -234,6 +263,7 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
     register,
     handleSubmit,
     setValue,
+    getValues,
     watch,
     setError,
     formState: { errors },
@@ -254,6 +284,10 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
   const title = watch('title');
   const category = watch('category');
   const imageUrl = watch('imageUrl');
+  const imageUrls = watch('imageUrls') || [];
+  const uploadingActive = uploads.some((u) => u.status === 'queued' || u.status === 'uploading');
+  const hasFailedUpload = uploads.some((u) => u.status === 'error');
+  const photoCount = imageUrls.length + uploads.length;
   const description = watch('description');
   const aiGenerated = watch('descriptionAiGenerated');
   const pickupArea = watch('pickupArea');
@@ -267,6 +301,13 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
   const safetyAcknowledged = watch('safetyAcknowledged');
 
   function buildIsoPayload(formValues) {
+    const submittedImageUrls = [
+      ...new Set(
+        (formValues.imageUrls?.length ? formValues.imageUrls : formValues.imageUrl ? [formValues.imageUrl] : []).filter(
+          Boolean
+        )
+      ),
+    ].slice(0, MAX_DONATION_IMAGES);
     return {
       title: formValues.title,
       category: formValues.category,
@@ -278,7 +319,8 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
       pickupWindowStart: karachiInputToISO(formValues.pickupWindowStart),
       pickupWindowEnd: karachiInputToISO(formValues.pickupWindowEnd),
       storageConditions: formValues.storageConditions,
-      imageUrl: formValues.imageUrl || '',
+      imageUrl: submittedImageUrls[0] || '',
+      imageUrls: submittedImageUrls,
       pickupArea: formValues.pickupArea,
       pickupAddress: formValues.pickupAddress,
       specialInstructions: formValues.specialInstructions || '',
@@ -322,13 +364,30 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function uploadsBlockSave() {
+    if (uploadingActive) {
+      toast.error('Photos are still uploading', 'Wait for the uploads to finish, then save. Your details are kept.');
+      return true;
+    }
+    if (hasFailedUpload) {
+      toast.error(
+        'A photo failed to upload',
+        'Retry or remove the failed photo before saving. Your other details are kept.'
+      );
+      return true;
+    }
+    return false;
+  }
+
   function submitDraft() {
+    if (uploadsBlockSave()) return;
     modeRef.current = 'draft';
     handleSubmit((formValues) => onSubmit(formValues, 'draft'), onInvalid)();
   }
 
   // Publish always goes through a preview step first.
   function requestPublish() {
+    if (uploadsBlockSave()) return;
     modeRef.current = 'publish';
     handleSubmit((formValues) => setPreviewValues(formValues), onInvalid)();
   }
@@ -389,34 +448,216 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
     }
   }
 
-  async function handleFile(file) {
-    if (!file) return;
-    setUploadNote('');
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      toast.error('Unsupported file', 'Only JPEG, PNG or WebP images are allowed.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error('Image too large', 'The maximum size is 5 MB.');
-      return;
-    }
-    setUploading(true);
-    try {
+  /* ------------------------- Photo uploads (max 4) ------------------------- */
+
+  // imageUrls is the source of truth; imageUrl mirrors the first (cover)
+  // photo for the listing preview and older API consumers.
+  function syncImages(urls) {
+    const clean = [...new Set((urls || []).filter(Boolean))].slice(0, MAX_DONATION_IMAGES);
+    setValue('imageUrls', clean, { shouldDirty: true });
+    setValue('imageUrl', clean[0] || '', { shouldDirty: true });
+    return clean;
+  }
+
+  function setUploadsBoth(next) {
+    uploadsRef.current = next;
+    setUploads(next);
+  }
+
+  function updateUpload(id, patch) {
+    setUploadsBoth(uploadsRef.current.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+  }
+
+  // XMLHttpRequest (not fetch) so each file reports real upload progress %.
+  function uploadOne(entry) {
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhrRefs.current.set(entry.id, xhr);
       const form = new FormData();
-      form.append('file', file);
-      const data = await apiFetch('/api/uploads', { method: 'POST', body: form });
-      setValue('imageUrl', data.url, { shouldDirty: true });
-      setUploadNote(data.provider === 'cloudinary' ? 'Image uploaded to Cloudinary.' : 'Image uploaded to this server.');
-      toast.success('Photo uploaded');
-    } catch (err) {
-      toast.error('Upload failed', err.message);
+      form.append('file', entry.file);
+      xhr.open('POST', '/api/uploads');
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          updateUpload(entry.id, { progress: Math.min(100, Math.round((event.loaded / event.total) * 100)) });
+        }
+      };
+      xhr.onload = () => {
+        xhrRefs.current.delete(entry.id);
+        let data = {};
+        try {
+          data = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          data = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && data.url) {
+          resolve({ ok: true, url: data.url, provider: data.provider });
+        } else {
+          resolve({ ok: false, error: data.error || 'Upload failed. Please try again.' });
+        }
+      };
+      xhr.onerror = () => {
+        xhrRefs.current.delete(entry.id);
+        resolve({ ok: false, error: 'Network error. Check your connection and try again.' });
+      };
+      xhr.onabort = () => {
+        xhrRefs.current.delete(entry.id);
+        resolve({ ok: false, error: 'Upload cancelled.' });
+      };
+      xhr.send(form);
+    });
+  }
+
+  // Uploads run one at a time so photo order matches selection order and the
+  // first finished photo is the cover. A failure keeps its File for Retry
+  // and never blocks the rest of the queue or clears the form.
+  async function processUploadQueue() {
+    if (processingRef.current) return;
+    processingRef.current = true;
+    try {
+      for (;;) {
+        const next = uploadsRef.current.find((u) => u.status === 'queued');
+        if (!next) break;
+        updateUpload(next.id, { status: 'uploading', progress: 0, error: '' });
+        const result = await uploadOne(next);
+        const stillThere = uploadsRef.current.some((u) => u.id === next.id);
+        if (result.ok) {
+          setUploadsBoth(uploadsRef.current.filter((u) => u.id !== next.id));
+          URL.revokeObjectURL(next.previewUrl);
+          if (stillThere) {
+            const clean = syncImages([...(getValues('imageUrls') || []), result.url]);
+            batchSuccessRef.current += 1;
+            const where =
+              result.provider === 'cloudinary'
+                ? 'Cloudinary'
+                : result.provider === 'vercel-blob'
+                  ? 'secure image storage'
+                  : 'this server';
+            setUploadNote(`Photo uploaded to ${where} (${clean.length}/${MAX_DONATION_IMAGES}). The first photo is the cover.`);
+          }
+        } else if (stillThere) {
+          updateUpload(next.id, { status: 'error', progress: 0, error: result.error });
+          toast.error('Photo upload failed', `${next.name}: ${result.error} Use Retry on the photo to try again.`);
+        }
+      }
     } finally {
-      setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
+      processingRef.current = false;
+      const stillWorking = uploadsRef.current.some((u) => u.status === 'queued' || u.status === 'uploading');
+      if (batchSuccessRef.current > 0 && !stillWorking) {
+        toast.success(batchSuccessRef.current > 1 ? `${batchSuccessRef.current} photos uploaded` : 'Photo uploaded');
+        batchSuccessRef.current = 0;
+      }
     }
   }
 
-  const previewSrc = imageUrl || (category ? categoryImage(category) : '/images/produce.jpg');
+  function addFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    const slots = MAX_DONATION_IMAGES - ((getValues('imageUrls') || []).length + uploadsRef.current.length);
+    if (slots <= 0) {
+      toast.error('Photo limit reached', `You can add at most ${MAX_DONATION_IMAGES} photos. Remove one first.`);
+      return;
+    }
+    const accepted = [];
+    let skippedForLimit = 0;
+    for (const file of files) {
+      if (accepted.length >= slots) {
+        skippedForLimit += 1;
+        continue;
+      }
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        toast.error('Unsupported file', `${file.name}: only JPEG, PNG or WebP images are allowed.`);
+        continue;
+      }
+      if (file.size === 0) {
+        toast.error('Empty file', `${file.name} is empty. Choose another photo.`);
+        continue;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        toast.error('Image too large', `${file.name} is larger than 5 MB.`);
+        continue;
+      }
+      uploadIdRef.current += 1;
+      accepted.push({
+        id: uploadIdRef.current,
+        file,
+        name: file.name,
+        previewUrl: URL.createObjectURL(file),
+        status: 'queued',
+        progress: 0,
+        error: '',
+      });
+    }
+    if (skippedForLimit > 0) {
+      toast.error(
+        'Photo limit reached',
+        `Only ${MAX_DONATION_IMAGES} photos are allowed, so ${skippedForLimit} file${skippedForLimit > 1 ? 's were' : ' was'} not added.`
+      );
+    }
+    if (!accepted.length) return;
+    setUploadNote('');
+    setUploadsBoth([...uploadsRef.current, ...accepted]);
+    processUploadQueue();
+  }
+
+  function retryUpload(entry) {
+    updateUpload(entry.id, { status: 'queued', progress: 0, error: '' });
+    processUploadQueue();
+  }
+
+  function removeUpload(entry) {
+    const xhr = xhrRefs.current.get(entry.id);
+    if (xhr) xhr.abort();
+    URL.revokeObjectURL(entry.previewUrl);
+    setUploadsBoth(uploadsRef.current.filter((u) => u.id !== entry.id));
+  }
+
+  function removePhoto(url) {
+    syncImages((getValues('imageUrls') || []).filter((u) => u !== url));
+    if (pastedAppliedRef.current === url) {
+      pastedAppliedRef.current = '';
+      setPastedUrl('');
+    }
+    setUploadNote('');
+  }
+
+  function removeAllPhotos() {
+    uploadsRef.current.forEach((u) => {
+      xhrRefs.current.get(u.id)?.abort();
+      URL.revokeObjectURL(u.previewUrl);
+    });
+    setUploadsBoth([]);
+    syncImages([]);
+    pastedAppliedRef.current = '';
+    setPastedUrl('');
+    setUploadNote('');
+  }
+
+  // Pasting a URL still works as a single photo: once it looks like a full
+  // https URL it becomes the (only) photo and the cover preview.
+  function handlePastedUrl(value) {
+    setPastedUrl(value);
+    const trimmed = value.trim();
+    if (/^https:\/\/[^\s]+\.[^\s]+/.test(trimmed)) {
+      pastedAppliedRef.current = trimmed;
+      syncImages([trimmed]);
+      setUploadNote('Using the pasted image URL as the cover photo.');
+    } else if (!trimmed && pastedAppliedRef.current) {
+      pastedAppliedRef.current = '';
+      syncImages([]);
+      setUploadNote('');
+    }
+  }
+
+  // Release local preview URLs when the form unmounts.
+  useEffect(
+    () => () => {
+      uploadsRef.current.forEach((u) => URL.revokeObjectURL(u.previewUrl));
+    },
+    []
+  );
+
+  const previewSrc =
+    imageUrls[0] || uploads[0]?.previewUrl || imageUrl || (category ? categoryImage(category) : '/images/produce.jpg');
   const checklist = [
     { label: 'Clear title', done: (title || '').trim().length >= 4 },
     { label: 'Category chosen', done: Boolean(category) },
@@ -430,12 +671,13 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
   const listingPreview = (v) => (
     <div className="overflow-hidden rounded-2xl border border-line bg-graphite shadow-card">
       <div className="relative aspect-[16/9] bg-emerald-50">
-        <img src={v.imageUrl || (v.category ? categoryImage(v.category) : '/images/produce.jpg')} alt="Food donation preview" className="h-full w-full object-cover" />
+        <img src={v.imageUrls?.[0] || v.imageUrl || (v.category ? categoryImage(v.category) : '/images/produce.jpg')} alt="Food donation preview" className="h-full w-full object-cover" />
         <div className="absolute left-3 top-3 flex flex-wrap gap-2">
           <Badge tone="dark" className="bg-forest/90 backdrop-blur">
             {v.category ? categoryLabel(v.category) : 'Food category'}
           </Badge>
           {v.pickupWindowEnd ? <Badge tone="mint">{timeUntil(karachiInputToISO(v.pickupWindowEnd))}</Badge> : null}
+          {v.imageUrls?.length > 1 ? <Badge tone="mint">{v.imageUrls.length} photos</Badge> : null}
         </div>
       </div>
       <div className="p-5">
@@ -784,15 +1026,15 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
           <section className="card overflow-hidden">
             <div className="relative aspect-[16/10] bg-emerald-50">
               <img src={previewSrc} alt="Food donation preview" className="h-full w-full object-cover" />
-              {uploading ? (
-                <div className="absolute inset-0 flex items-center justify-center bg-graphite/70">
-                  <Spinner className="h-7 w-7" />
-                </div>
-              ) : null}
-              <div className="absolute left-3 top-3">
+              <div className="absolute left-3 top-3 flex flex-wrap gap-2">
                 <Badge tone="dark" className="bg-forest/90 backdrop-blur">
                   {category ? categoryLabel(category) : 'Food photo'}
                 </Badge>
+                {photoCount > 0 ? (
+                  <Badge tone="mint">
+                    {photoCount}/{MAX_DONATION_IMAGES} photos
+                  </Badge>
+                ) : null}
               </div>
             </div>
             <div className="space-y-3 p-5">
@@ -800,14 +1042,18 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
                 ref={fileRef}
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
+                multiple
                 className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0])}
-                aria-label="Upload food photo"
+                onChange={(e) => {
+                  addFiles(e.target.files);
+                  e.target.value = '';
+                }}
+                aria-label="Upload food photos"
               />
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                disabled={uploading}
+                disabled={photoCount >= MAX_DONATION_IMAGES}
                 onDragOver={(e) => {
                   e.preventDefault();
                   setDragging(true);
@@ -816,7 +1062,7 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
                 onDrop={(e) => {
                   e.preventDefault();
                   setDragging(false);
-                  handleFile(e.dataTransfer.files?.[0]);
+                  addFiles(e.dataTransfer.files);
                 }}
                 className={cn(
                   'flex min-h-[92px] w-full flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed px-4 py-4 text-center transition active:scale-[0.99] disabled:opacity-60',
@@ -824,24 +1070,106 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
                 )}
               >
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-graphite text-emerald shadow-soft">
-                  <Icon icon={uploading ? faImage : faCloudArrowUp} className="h-5 w-5" />
+                  <Icon icon={uploadingActive ? faImage : faCloudArrowUp} className="h-5 w-5" />
                 </span>
-                <span className="text-sm font-semibold text-ink">{uploading ? 'Uploading photo…' : 'Click to upload or drag a photo here'}</span>
-                <span className="text-xs text-muted">JPEG, PNG or WebP up to 5 MB</span>
+                <span className="text-sm font-semibold text-ink">
+                  {photoCount >= MAX_DONATION_IMAGES
+                    ? `Photo limit reached (${MAX_DONATION_IMAGES}/${MAX_DONATION_IMAGES})`
+                    : uploadingActive
+                      ? 'Uploading photos… you can add more'
+                      : 'Click to upload or drag photos here'}
+                </span>
+                <span className="text-xs text-muted">
+                  JPEG, PNG or WebP up to 5 MB each · up to {MAX_DONATION_IMAGES} photos · first photo is the cover
+                </span>
               </button>
-              {imageUrl ? (
+
+              {photoCount > 0 ? (
+                <ul className="grid grid-cols-4 gap-2" aria-label="Donation photos">
+                  {imageUrls.map((url, index) => (
+                    <li key={url} className="group relative aspect-square overflow-hidden rounded-xl border border-line bg-emerald-50">
+                      <img src={url} alt={`Donation photo ${index + 1}`} className="h-full w-full object-cover" />
+                      {index === 0 ? (
+                        <span className="absolute bottom-1 left-1 rounded-full bg-forest/90 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          Cover
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => removePhoto(url)}
+                        aria-label={`Remove photo ${index + 1}`}
+                        className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-graphite/90 text-danger shadow-soft transition hover:bg-[#FBEAE7] active:scale-95"
+                      >
+                        <Icon icon={faXmark} className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                  {uploads.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className={cn(
+                        'relative aspect-square overflow-hidden rounded-xl border bg-emerald-50',
+                        entry.status === 'error' ? 'border-danger/60' : 'border-line'
+                      )}
+                    >
+                      <img src={entry.previewUrl} alt={entry.name} className="h-full w-full object-cover opacity-80" />
+                      <button
+                        type="button"
+                        onClick={() => removeUpload(entry)}
+                        aria-label={`Remove ${entry.name}`}
+                        className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-graphite/90 text-danger shadow-soft transition hover:bg-[#FBEAE7] active:scale-95"
+                      >
+                        <Icon icon={faXmark} className="h-3.5 w-3.5" />
+                      </button>
+                      {entry.status === 'error' ? (
+                        <div className="absolute inset-x-0 bottom-0 space-y-1 bg-graphite/95 p-1.5">
+                          <p className="line-clamp-2 text-[10px] font-medium leading-tight text-danger" title={entry.error}>
+                            {entry.error}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => retryUpload(entry)}
+                            className="flex min-h-7 w-full items-center justify-center gap-1 rounded-lg bg-emerald px-2 text-[11px] font-bold text-white transition hover:bg-softemerald active:scale-[0.98]"
+                          >
+                            <Icon icon={faRotateRight} className="h-3 w-3" />
+                            Retry
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="absolute inset-x-0 bottom-0 bg-graphite/90 p-1.5">
+                          <p className="num text-center text-[11px] font-bold text-softemerald">
+                            {entry.status === 'queued' ? 'Waiting…' : `Uploading ${entry.progress}%`}
+                          </p>
+                          <div
+                            className="mt-1 h-1.5 overflow-hidden rounded-full bg-soft"
+                            role="progressbar"
+                            aria-valuenow={entry.status === 'queued' ? 0 : entry.progress}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label={`Upload progress for ${entry.name}`}
+                          >
+                            <div
+                              className="h-full rounded-full bg-emerald transition-[width] duration-200"
+                              style={{ width: `${entry.status === 'queued' ? 0 : entry.progress}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {photoCount > 0 ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => {
-                    setValue('imageUrl', '', { shouldDirty: true });
-                    setUploadNote('');
-                  }}
+                  onClick={removeAllPhotos}
                   className="min-h-10 text-danger hover:bg-[#FBEAE7]"
                 >
                   <Icon icon={faTrashCan} className="h-4 w-4" />
-                  Remove photo
+                  Remove all photos
                 </Button>
               ) : null}
               <Input
@@ -849,11 +1177,13 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
                 label="Or paste an image URL"
                 type="url"
                 placeholder="https://…"
-                value={imageUrl?.startsWith('/') ? '' : imageUrl || ''}
-                onChange={(e) => setValue('imageUrl', e.target.value, { shouldDirty: true })}
-                error={errors.imageUrl?.message}
+                value={pastedUrl}
+                onChange={(e) => handlePastedUrl(e.target.value)}
+                error={errors.imageUrls?.message || errors.imageUrl?.message}
               />
-              <p className="field-hint mt-0">{uploadNote || 'If you do not upload a photo, a category image is shown.'}</p>
+              <p className="field-hint mt-0">
+                {uploadNote || 'If you do not upload a photo, a category image is shown. Pasting a URL uses it as the single cover photo.'}
+              </p>
             </div>
           </section>
 
@@ -871,6 +1201,7 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
                 description,
                 category,
                 imageUrl,
+                imageUrls,
                 quantity,
                 quantityUnit,
                 storageConditions,
@@ -911,13 +1242,27 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
             {errors.safetyAcknowledged ? <p className="field-error">{errors.safetyAcknowledged.message}</p> : null}
 
             <div className="mt-5 space-y-2.5">
-              <Button type="button" onClick={requestPublish} loading={busy === 'publish'} disabled={!!busy} className="w-full" size="lg">
-                {busy !== 'publish' ? <Icon icon={faPaperPlane} className="h-4 w-4" /> : null}
-                {busy === 'publish' ? 'Publishing…' : 'Preview and publish'}
+              <Button
+                type="button"
+                onClick={requestPublish}
+                loading={busy === 'publish' || uploadingActive}
+                disabled={!!busy || uploadingActive}
+                className="w-full"
+                size="lg"
+              >
+                {busy !== 'publish' && !uploadingActive ? <Icon icon={faPaperPlane} className="h-4 w-4" /> : null}
+                {busy === 'publish' ? 'Publishing…' : uploadingActive ? 'Uploading photos…' : 'Preview and publish'}
               </Button>
-              <Button type="button" variant="outline" onClick={submitDraft} loading={busy === 'draft'} disabled={!!busy} className="min-h-11 w-full">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={submitDraft}
+                loading={busy === 'draft'}
+                disabled={!!busy || uploadingActive}
+                className="min-h-11 w-full"
+              >
                 {busy !== 'draft' ? <Icon icon={faFloppyDisk} className="h-4 w-4" /> : null}
-                {busy === 'draft' ? 'Saving draft…' : 'Save as draft'}
+                {busy === 'draft' ? 'Saving draft…' : uploadingActive ? 'Uploading photos…' : 'Save as draft'}
               </Button>
             </div>
             <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-relaxed text-muted">

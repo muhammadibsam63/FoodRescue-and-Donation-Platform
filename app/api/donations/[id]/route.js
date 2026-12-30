@@ -132,6 +132,7 @@ export async function PATCH(req, { params }) {
     const lat = data.lat ?? area?.lat ?? null;
     const lng = data.lng ?? area?.lng ?? null;
     const publishNow = data.action !== 'draft';
+    const imageUrls = data.imageUrls?.length ? data.imageUrls : data.imageUrl ? [data.imageUrl] : [];
 
     const $set = {
       title: data.title,
@@ -145,7 +146,8 @@ export async function PATCH(req, { params }) {
       pickupWindowStart: data.pickupWindowStart,
       pickupWindowEnd: data.pickupWindowEnd,
       storageConditions: data.storageConditions,
-      imageUrl: data.imageUrl || '',
+      imageUrl: imageUrls[0] || '',
+      imageUrls,
       pickupAddress: data.pickupAddress,
       pickupArea: data.pickupArea,
       lat,

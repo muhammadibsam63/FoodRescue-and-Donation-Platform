@@ -27,7 +27,17 @@ const donationSchema = new mongoose.Schema(
     pickupWindowStart: { type: Date, required: true },
     pickupWindowEnd: { type: Date, required: true },
     storageConditions: { type: String, enum: STORAGE_VALUES, required: true },
+    // imageUrl stays the primary/cover image (first of imageUrls) for every
+    // existing card/detail view; imageUrls holds up to 4 photos.
     imageUrl: { type: String, trim: true, maxlength: 600, default: '' },
+    imageUrls: {
+      type: [{ type: String, trim: true, maxlength: 600 }],
+      default: [],
+      validate: {
+        validator: (v) => !Array.isArray(v) || v.length <= 4,
+        message: 'A donation can have at most 4 images.',
+      },
+    },
     pickupAddress: { type: String, required: true, trim: true, minlength: 8, maxlength: 240 },
     pickupArea: { type: String, required: true, trim: true, maxlength: 80 },
     city: { type: String, default: 'Karachi', trim: true },

@@ -89,6 +89,10 @@ export async function POST(req) {
     const lat = data.lat ?? area?.lat ?? null;
     const lng = data.lng ?? area?.lng ?? null;
     const publish = data.action !== 'draft';
+    // imageUrls is the source of truth (max 4, deduped by validation);
+    // imageUrl stays the cover photo for existing cards/detail views.
+    // Legacy clients that only send imageUrl keep working.
+    const imageUrls = data.imageUrls?.length ? data.imageUrls : data.imageUrl ? [data.imageUrl] : [];
 
     const donation = await Donation.create({
       donor: auth.user.id,
@@ -103,7 +107,8 @@ export async function POST(req) {
       pickupWindowStart: data.pickupWindowStart,
       pickupWindowEnd: data.pickupWindowEnd,
       storageConditions: data.storageConditions,
-      imageUrl: data.imageUrl || '',
+      imageUrl: imageUrls[0] || '',
+      imageUrls,
       pickupAddress: data.pickupAddress,
       pickupArea: data.pickupArea,
       lat,

@@ -203,7 +203,7 @@ export async function PATCH(req) {
     if (error) return error;
     const parsed = assignmentCancelSchema.safeParse(body);
     if (!parsed.success) return zodFail(parsed.error);
-    const { assignmentId, action, reason } = parsed.data;
+    const { assignmentId, action, reason, receivedQuantity, receivedCondition, handoverNotes } = parsed.data;
 
     await connectDB();
     const assignment = await VolunteerAssignment.findOne({ _id: assignmentId, organization: auth.user.id }).lean();
@@ -219,7 +219,14 @@ export async function PATCH(req) {
       const confirmed = await VolunteerAssignment.findOneAndUpdate(
         { _id: assignment._id, organization: auth.user.id, status: 'delivered' },
         {
-          $set: { status: 'completed', handoverConfirmedAt: confirmedAt, handoverConfirmedBy: auth.user.id },
+          $set: {
+            status: 'completed',
+            handoverConfirmedAt: confirmedAt,
+            handoverConfirmedBy: auth.user.id,
+            receivedQuantity: receivedQuantity ?? null,
+            receivedCondition: receivedCondition || '',
+            handoverNotes: handoverNotes || reason || '',
+          },
           $push: {
             history: { status: 'completed', at: confirmedAt, by: auth.user.id, byRole: 'welfare', note: reason || 'Handover confirmed.' },
           },
@@ -248,7 +255,7 @@ export async function PATCH(req) {
         entityType: 'VolunteerAssignment',
         entityId: confirmed._id,
         description: `Confirmed handover for "${title}"`,
-        meta: { volunteerId: confirmed.volunteer ? String(confirmed.volunteer) : null },
+        meta: { volunteerId: confirmed.volunteer ? String(confirmed.volunteer) : null, receivedQuantity: receivedQuantity ?? null, receivedCondition: receivedCondition || '' },
         req,
       });
       const confirmedContexts = await loadAssignmentContexts([confirmed]);

@@ -39,6 +39,7 @@ export default async function EditDonationPage({ params }) {
     pickupWindowEnd: toLocalInputValue(donation.pickupWindowEnd),
     storageConditions: donation.storageConditions,
     imageUrl: donation.imageUrl || '',
+    imageUrls: donation.imageUrls || [],
     pickupArea: donation.pickupArea,
     pickupAddress: donation.pickupAddress,
     specialInstructions: donation.specialInstructions || '',

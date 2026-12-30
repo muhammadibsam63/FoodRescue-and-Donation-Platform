@@ -1,19 +1,7 @@
-import { writeFile, mkdir } from 'node:fs/promises';
-import path from 'node:path';
-import crypto from 'node:crypto';
 import { requireUser, ok, fail, checkRate } from '@/lib/api';
-import { isCloudinaryConfigured, uploadToCloudinary } from '@/lib/cloudinary';
+import { detectImageType, uploadImage, StorageNotConfiguredError } from '@/lib/storage';
 
 const MAX_BYTES = 5 * 1024 * 1024;
-const SIGNATURES = [
-  { ext: 'jpg', label: 'JPEG', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  { ext: 'png', label: 'PNG', test: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
-  {
-    ext: 'webp',
-    label: 'WebP',
-    test: (b) => b.length > 12 && b.subarray(0, 4).toString('ascii') === 'RIFF' && b.subarray(8, 12).toString('ascii') === 'WEBP',
-  },
-];
 
 export async function POST(req) {
   const auth = await requireUser();
@@ -31,30 +19,25 @@ export async function POST(req) {
     if (file.size === 0) return fail('The image file is empty.', 400);
 
     const buffer = Buffer.from(await file.arrayBuffer());
-    const signature = SIGNATURES.find((s) => s.test(buffer));
-    if (!signature) return fail('Only JPEG, PNG or WebP images are allowed.', 415);
+    const detected = detectImageType(buffer);
+    if (!detected) return fail('Only JPEG, PNG or WebP images are allowed.', 415);
     // Declared MIME must agree with the magic bytes when the browser sends one.
-    const declared = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[signature.ext];
-    if (file.type && file.type !== declared && !(signature.ext === 'jpg' && file.type === 'image/jpg')) {
+    if (file.type && file.type !== detected.contentType && !(detected.ext === 'jpg' && file.type === 'image/jpg')) {
       return fail('The image type does not match the file contents.', 415);
     }
 
-    if (isCloudinaryConfigured()) {
-      const result = await uploadToCloudinary(buffer, 'foodbridge/donations');
-      return ok({ url: result.secure_url, provider: 'cloudinary' });
-    }
-
-    if (process.env.VERCEL) {
-      return fail('Image uploads need Cloudinary on serverless hosting. Add Cloudinary keys or paste an image URL instead.', 503);
-    }
-
-    const dir = path.join(process.cwd(), 'public', 'uploads');
-    await mkdir(dir, { recursive: true });
-    const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${signature.ext}`;
-    await writeFile(path.join(dir, filename), buffer);
-    return ok({ url: `/uploads/${filename}`, provider: 'local' });
+    // Provider chain (Cloudinary > Vercel Blob > local dev disk) lives in
+    // lib/storage.js. On serverless hosting with neither provider configured
+    // it throws StorageNotConfiguredError naming the missing env vars.
+    const { url, provider } = await uploadImage(buffer, { ext: detected.ext, contentType: detected.contentType });
+    return ok({ url, provider });
   } catch (error) {
+    if (error instanceof StorageNotConfiguredError) {
+      return fail(error.message, 503, { code: 'STORAGE_NOT_CONFIGURED', missing: error.missing });
+    }
     console.error('[upload] Failed:', error.message);
+    // Provider errors flagged userSafe carry a clear, secret-free message.
+    if (error.userSafe) return fail(error.message, 502);
     return fail('Upload failed. Please try again.', 500);
   }
 }

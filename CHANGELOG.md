@@ -1,6 +1,13 @@
 # Changelog
 
-## 2.1.0 — 2026-12-30 (delivery marketplace)
+## 2.1.0 — 2026-12-30 (delivery marketplace + image upload)
+- Image upload works on serverless: Cloudinary when configured, otherwise
+  Vercel Blob (stores foodbridge-images / foodbridge-demo-images connected).
+  Multi-photo (max 4) with progress, retry, remove; magic-byte validation.
+  Cloudinary vars still missing: CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY,
+  CLOUDINARY_API_SECRET — set them and uploads switch automatically.
+- Handover confirmation records received quantity, condition and notes.
+- Admin pickup detail shows verification attempts/lockout and delivery stage.
 - Delivery task auto-created when donor marks ready; approved volunteers
   browse Available tasks and claim atomically (one winner, concurrent-safe),
   reject/release returns task to the pool, issue reports notify

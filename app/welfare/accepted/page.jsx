@@ -61,6 +61,11 @@ function VolunteerDeliveriesSection() {
   const { data, loading, error, reload } = useFetch('/api/welfare/assignments');
   const [busyId, setBusyId] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [handoverForms, setHandoverForms] = useState({});
+  const handoverForm = (task) =>
+    handoverForms[task.id] || { receivedQuantity: task.quantity ?? '', receivedCondition: 'good', handoverNotes: '' };
+  const setHandoverField = (task, field, value) =>
+    setHandoverForms((prev) => ({ ...prev, [task.id]: { ...handoverForm(task), [field]: value } }));
   const assignments = asArray(data, ['assignments', 'deliveries', 'tasks']).map(normalizeTask);
 
   async function refresh() {
@@ -76,9 +81,16 @@ function VolunteerDeliveriesSection() {
     if (busyId) return;
     setBusyId(task.id);
     try {
+      const form = handoverForm(task);
       const res = await apiFetch('/api/welfare/assignments', {
         method: 'PATCH',
-        body: { assignmentId: task.id, action: 'confirm_handover' },
+        body: {
+          assignmentId: task.id,
+          action: 'confirm_handover',
+          receivedQuantity: form.receivedQuantity === '' ? undefined : Number(form.receivedQuantity),
+          receivedCondition: form.receivedCondition,
+          handoverNotes: form.handoverNotes,
+        },
       });
       toast.success('Handover confirmed', res.message || `"${task.title}" is now completed. Thank you.`);
       await reload({ silent: true });
@@ -187,10 +199,35 @@ function VolunteerDeliveriesSection() {
                 </div>
 
                 {task.status === 'delivered' ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-soft/60 px-5 py-4 sm:px-6">
-                    <p className="min-w-0 flex-1 text-[13px] font-medium leading-relaxed text-muted">
+                  <div className="border-t border-line bg-soft/60 px-5 py-4 sm:px-6">
+                    <p className="text-[13px] font-medium leading-relaxed text-muted">
                       The volunteer marked this delivered. Confirm only after your team has received the food.
                     </p>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                      <label className="text-xs font-semibold text-ink">
+                        Received quantity ({task.unit || 'servings'})
+                        <input type="number" min="0" step="any" className="field-input mt-1 min-h-11 w-full"
+                          value={handoverForm(task).receivedQuantity}
+                          onChange={(e) => setHandoverField(task, 'receivedQuantity', e.target.value)} />
+                      </label>
+                      <label className="text-xs font-semibold text-ink">
+                        Food condition
+                        <select className="field-input mt-1 min-h-11 w-full" value={handoverForm(task).receivedCondition}
+                          onChange={(e) => setHandoverField(task, 'receivedCondition', e.target.value)}>
+                          <option value="good">Good</option>
+                          <option value="partial">Partial / less than expected</option>
+                          <option value="damaged">Damaged / unsafe</option>
+                        </select>
+                      </label>
+                      <label className="text-xs font-semibold text-ink">
+                        Notes (optional)
+                        <input type="text" maxLength={500} className="field-input mt-1 min-h-11 w-full"
+                          placeholder="Anything to record?"
+                          value={handoverForm(task).handoverNotes}
+                          onChange={(e) => setHandoverField(task, 'handoverNotes', e.target.value)} />
+                      </label>
+                    </div>
+                    <div className="mt-3 flex justify-end">
                     <Button
                       size="sm"
                       className="min-h-11 px-5"
@@ -202,6 +239,7 @@ function VolunteerDeliveriesSection() {
                       {!busy ? <Icon icon={faCircleCheck} className="h-4 w-4" /> : null}
                       {busy ? 'Confirming…' : 'Confirm handover'}
                     </Button>
+                    </div>
                   </div>
                 ) : null}
               </article>

@@ -257,6 +257,20 @@ export default function AdminPickupsPage() {
               <DetailItem icon={faClock} label="Expires">{detail.expiresAt ? formatDateTime(detail.expiresAt) : '—'}</DetailItem>
               <DetailItem icon={faCircleCheck} label="Verified">{detail.usedAt ? formatDateTime(detail.usedAt) : 'Not yet'}</DetailItem>
               <DetailItem icon={faTruckFast} label="Pickup status">{detail.status.replaceAll('_', ' ')}</DetailItem>
+              <DetailItem icon={faKey} label="Verification attempts">
+                {detail.attempts || 0} failed attempt{(detail.attempts || 0) === 1 ? '' : 's'}
+                {detail.lockedUntil && new Date(detail.lockedUntil) > new Date() ? (
+                  <span className="block text-xs text-muted">Locked until {formatDateTime(detail.lockedUntil)}</span>
+                ) : null}
+              </DetailItem>
+              <DetailItem icon={faTruckFast} label="Delivery">
+                {detail.delivery
+                  ? `${detail.delivery.statusLabel}${detail.delivery.volunteerName ? ` · ${detail.delivery.volunteerName}` : ''}`
+                  : 'No delivery task'}
+                {detail.delivery?.handoverConfirmedAt ? (
+                  <span className="block text-xs text-muted">Handover confirmed {formatDateTime(detail.delivery.handoverConfirmedAt)}</span>
+                ) : null}
+              </DetailItem>
             </div>
           </div>
         ) : null}
