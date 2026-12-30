@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.3.0 — 2026-12-30 (pickup verification upgrade)
+- Camera QR scanner (native BarcodeDetector, no new dependency) on welfare
+  Pickup Verification and volunteer handover, with distinct camera
+  permission / no-camera / unsupported-browser / unrecognized-QR messages;
+  manual 6-digit OTP entry (auto-focus, backspace, paste) remains.
+- Welfare verification: donation search, selected donation/donor/
+  organization/status details, live code-expiry countdown, GSAP entrance
+  and error shake. Volunteer verify is now the same dark emerald OTP panel
+  with inline error/success. Donor code panel shows full expiry date with
+  a live ticking countdown.
+- Verify API returns distinct machine-readable error codes:
+  `invalid_code`, `expired_code`, `used_code`, `wrong_organization`,
+  `unauthorized_volunteer`, `wrong_donation`, `cancelled`,
+  `invalid_status`, `invalid_qr`, `locked`,
+  `volunteer_delivery_selected`. Atomic single-use claim, lockout and
+  collection-method gate unchanged.
+- Status labels: `picked_up` now reads "Pickup verified", used codes read
+  "Code used".
+
 ## 2.2.0 — 2026-12-30 (collection method correction)
 - New `collectionMethod` on donation requests: `volunteer_delivery`
   (default; legacy requests without a value read as volunteer delivery)

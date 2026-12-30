@@ -59,12 +59,12 @@ export async function POST(req) {
     if (!isVolunteer) {
       org = await WelfareOrganization.findOne({ user: auth.user.id }).select('orgName verificationStatus').lean();
       if (!org || org.verificationStatus !== 'approved') {
-        return fail('Only verified organizations can verify pickups.', 403);
+        return fail('Only verified organizations can verify pickups.', 403, { code: 'wrong_organization' });
       }
     } else {
       const profile = await VolunteerProfile.findOne({ user: auth.user.id }).select('status').lean();
       if (!profile || profile.status !== 'approved') {
-        return fail('Only approved volunteers can verify pickups.', 403);
+        return fail('Only approved volunteers can verify pickups.', 403, { code: 'unauthorized_volunteer' });
       }
     }
 
@@ -93,7 +93,7 @@ export async function POST(req) {
         meta: { collectionMethod, requestId: String(requestId) },
         req,
       });
-      return fail(WELFARE_VERIFY_BLOCKED_MESSAGE, 409, { collectionMethod });
+      return fail(WELFARE_VERIFY_BLOCKED_MESSAGE, 409, { collectionMethod, code: 'volunteer_delivery_selected' });
     }
 
     if (token) {
@@ -101,27 +101,30 @@ export async function POST(req) {
       verification = await PickupVerification.findOne({
         $or: [{ tokenLookupHash: tokenLookupHash(token) }, { token }],
       }).select(SECRET_FIELDS);
-      if (!verification) return fail('This QR code is not valid. Ask the donor to show a new pickup code.', 400);
+      if (!verification) return fail('This QR code is not valid. Ask the donor to show a new pickup code.', 400, { code: 'invalid_qr' });
       if (!isVolunteer && String(verification.organization) !== auth.user.id) {
         await logActivity({ actor: auth.user, action: 'pickup.verify_failed', entityType: 'Donation', entityId: verification.donation, description: 'Pickup verification failed: code belongs to another organization', meta: { reason: 'wrong_organization', requestId: String(verification.request) }, req });
-        return fail('This pickup code belongs to another organization.', 403);
+        return fail('This pickup code belongs to another organization.', 403, { code: 'wrong_organization' });
       }
       if (isVolunteer && String(verification.volunteer || '') !== auth.user.id) {
-        return fail('This pickup is assigned to a different volunteer.', 403);
+        return fail('This pickup is assigned to a different volunteer.', 403, { code: 'unauthorized_volunteer' });
       }
       const tokenGate = await welfareMethodGate(verification.request);
       if (tokenGate) return tokenGate;
+      if (requestId && String(verification.request) !== String(requestId)) {
+        return fail('This QR code belongs to a different donation.', 400, { code: 'wrong_donation' });
+      }
       if (!verifyPickupSecret('token', token, verification)) {
-        return fail('This QR code is not valid. Ask the donor to show a new pickup code.', 400);
+        return fail('This QR code is not valid. Ask the donor to show a new pickup code.', 400, { code: 'invalid_qr' });
       }
     } else {
-      if (!requestId) return fail('Choose the accepted donation you are collecting.', 400);
+      if (!requestId) return fail('Choose the accepted donation you are collecting.', 400, { code: 'wrong_donation' });
       const requestQuery = isVolunteer ? { _id: requestId } : { _id: requestId, organization: auth.user.id };
       const request = await DonationRequest.findOne(requestQuery).select('_id organization').lean();
-      if (!request) return fail('Pickup request not found for your organization.', 404);
+      if (!request) return fail('Pickup request not found for your organization. This code may belong to a different donation.', 404, { code: 'wrong_donation' });
       verification = await PickupVerification.findOne({ request: requestId }).select(SECRET_FIELDS);
       if (!verification) {
-        return fail('The donor has not marked this donation ready for pickup yet. Ask the donor to generate the pickup code first.', 409);
+        return fail('The donor has not marked this donation ready for pickup yet. Ask the donor to generate the pickup code first.', 409, { code: 'invalid_status' });
       }
       const codeGate = await welfareMethodGate(requestId);
       if (codeGate) return codeGate;
@@ -132,22 +135,23 @@ export async function POST(req) {
           status: { $nin: ['cancelled'] },
         }).select('_id').lean();
         if (!assignment || (verification.volunteer && String(verification.volunteer) !== auth.user.id)) {
-          return fail('This pickup is assigned to a different volunteer.', 403);
+          return fail('This pickup is assigned to a different volunteer.', 403, { code: 'unauthorized_volunteer' });
         }
       }
       if (verification.status === 'used') {
         await logActivity({ actor: auth.user, action: 'pickup.replay_blocked', entityType: 'Donation', entityId: verification.donation, description: 'Pickup code replay blocked (already used)', meta: { requestId: String(verification.request) }, req });
-        return fail('This pickup was already verified. A pickup code works only once.', 409);
+        return fail('This pickup was already verified. A pickup code works only once.', 409, { code: 'used_code' });
       }
       if (verification.status === 'expired' || new Date(verification.expiresAt) <= new Date()) {
         await PickupVerification.updateOne({ _id: verification._id, status: 'active' }, { $set: { status: 'expired' } });
         await logActivity({ actor: auth.user, action: 'pickup.verify_failed', entityType: 'Donation', entityId: verification.donation, description: 'Pickup verification failed: code expired', meta: { reason: 'expired', requestId: String(verification.request) }, req });
-        return fail('This pickup code has expired. Ask the donor to open Pickup Status and generate a new code.', 409);
+        return fail('This pickup code has expired. Ask the donor to open Pickup Status and generate a new code.', 409, { code: 'expired_code' });
       }
       if (isPickupLocked(verification)) {
         return fail(
           `Too many incorrect attempts. Pickup verification is locked until ${formatDateTime(verification.lockedUntil)}. The QR code still works, or ask the donor to generate a new code.`,
-          429
+          429,
+          { code: 'locked' }
         );
       }
       if (!verifyPickupSecret('code', code, verification)) {
@@ -159,9 +163,10 @@ export async function POST(req) {
         );
         await logActivity({ actor: auth.user, action: 'pickup.verify_failed', entityType: 'Donation', entityId: verification.donation, description: `Pickup verification failed: incorrect code (attempt ${state.attempts}${state.locked ? ', locked' : ''})`, meta: { reason: 'wrong_code', attempts: state.attempts, locked: state.locked, requestId: String(verification.request) }, req });
         if (state.locked) {
-          return fail('Too many incorrect attempts. Pickup verification is locked for 15 minutes. The QR code still works, or ask the donor to generate a new code.', 429);
+          return fail('Too many incorrect attempts. Pickup verification is locked for 15 minutes. The QR code still works, or ask the donor to generate a new code.', 429, { code: 'locked' });
         }
         return fail(`The pickup code is not correct. ${state.remaining} attempt${state.remaining === 1 ? '' : 's'} remaining before lockout.`, 400, {
+          code: 'invalid_code',
           fields: { code: 'The pickup code is not correct.' },
         });
       }
@@ -176,12 +181,12 @@ export async function POST(req) {
     const now = new Date();
     if (verification.status === 'used') {
       await logActivity({ actor: auth.user, action: 'pickup.replay_blocked', entityType: 'Donation', entityId: verification.donation, description: 'Pickup QR replay blocked (already used)', meta: { requestId: String(verification.request) }, req });
-      return fail(`This pickup was already verified${verification.usedAt ? ` on ${formatDateTime(verification.usedAt)}` : ''}. A pickup code works only once.`, 409);
+      return fail(`This pickup was already verified${verification.usedAt ? ` on ${formatDateTime(verification.usedAt)}` : ''}. A pickup code works only once.`, 409, { code: 'used_code' });
     }
-    if (verification.status === 'revoked') return fail('This pickup code was cancelled. The donation is no longer available for pickup.', 409);
+    if (verification.status === 'revoked') return fail('This pickup code was cancelled. The donation is no longer available for pickup.', 409, { code: 'cancelled' });
     if (verification.status === 'expired' || new Date(verification.expiresAt) <= now) {
       await PickupVerification.updateOne({ _id: verification._id, status: 'active' }, { $set: { status: 'expired' } });
-      return fail('This pickup code has expired. Ask the donor to open Pickup Status and generate a new code.', 409);
+      return fail('This pickup code has expired. Ask the donor to open Pickup Status and generate a new code.', 409, { code: 'expired_code' });
     }
 
     if (!org) {
@@ -197,8 +202,8 @@ export async function POST(req) {
     );
     if (!claimed) {
       const fresh = await PickupVerification.findById(verification._id).select('status usedAt').lean();
-      if (fresh?.status === 'used') return fail('This pickup was already verified. A pickup code works only once.', 409);
-      return fail('This pickup code is no longer valid. Refresh and try again.', 409);
+      if (fresh?.status === 'used') return fail('This pickup was already verified. A pickup code works only once.', 409, { code: 'used_code' });
+      return fail('This pickup code is no longer valid. Refresh and try again.', 409, { code: 'invalid_status' });
     }
 
     const donation = await Donation.findOneAndUpdate(
@@ -220,9 +225,9 @@ export async function POST(req) {
         );
       }
       if (fresh?.status === 'picked_up' || fresh?.status === 'completed') {
-        return fail('This donation was already picked up. The pickup code cannot be used again.', 409);
+        return fail('This donation was already picked up. The pickup code cannot be used again.', 409, { code: 'used_code' });
       }
-      return fail('This donation is not ready for pickup. Ask the donor to mark it ready first.', 409);
+      return fail(fresh?.status === 'cancelled' ? 'This donation was cancelled. The pickup code cannot be used.' : 'This donation is not ready for pickup. Ask the donor to mark it ready first.', 409, { code: fresh?.status === 'cancelled' ? 'cancelled' : 'invalid_status' });
     }
 
     await DonationRequest.updateOne({ _id: verification.request }, { $set: { pickedUpAt: now } });

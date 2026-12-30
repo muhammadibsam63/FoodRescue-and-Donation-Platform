@@ -18,7 +18,7 @@ import {
 import { useFetch } from '@/hooks/useFetch';
 import { apiFetch } from '@/utils/api';
 import { categoryImage, normalizeCollectionMethod, unitLabel } from '@/lib/constants';
-import { formatDateTime, formatQuantity, formatShortDateTime, timeUntil } from '@/utils/format';
+import { formatDateTime, formatQuantity, formatShortDateTime } from '@/utils/format';
 import Icon from '@/components/ui/Icon';
 import PageHeader from '@/components/dashboard/PageHeader';
 import Stagger from '@/components/dashboard/Stagger';
@@ -31,6 +31,7 @@ import Tabs from '@/components/ui/Tabs';
 import { TableSkeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import { CollectionMethodBadge, CollectionMethodControl } from '@/components/CollectionMethod';
+import { ExpiryCountdown } from '@/components/pickup/verifyUi';
 
 function stepsFor(item) {
   const d = item.donation;
@@ -249,7 +250,13 @@ function PickupCard({ item, onReady, busy, onChanged }) {
                 {busy ? 'Generating…' : 'Generate a new code'}
               </button>
               <p className="mt-3 text-center text-[12px] font-medium leading-relaxed text-emerald-50">
-                {item.expiresAt ? `Valid until ${formatShortDateTime(item.expiresAt)} (${timeUntil(item.expiresAt)})` : ''}
+                {item.expiresAt ? (
+                  <>
+                    Valid until {formatDateTime(item.expiresAt)} · <ExpiryCountdown expiresAt={item.expiresAt} />
+                  </>
+                ) : (
+                  ''
+                )}
               </p>
               <p className="mt-2 flex items-start gap-1.5 rounded-xl bg-white/10 px-3 py-2.5 text-[11px] leading-relaxed text-white/80">
                 <Icon icon={faClock} className="mt-0.5 h-3.5 w-3.5 shrink-0" />

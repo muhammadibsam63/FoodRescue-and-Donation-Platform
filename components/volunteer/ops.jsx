@@ -21,6 +21,7 @@ import {
   faClock,
   faFlag,
   faKey,
+  faCamera,
   faLocationDot,
   faLock,
   faMap,
@@ -38,6 +39,7 @@ import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
 import FoodImage from '@/components/ui/FoodImage';
 import { apiFetch } from '@/utils/api';
+import { OtpBoxes, QrScanner } from '@/components/pickup/verifyUi';
 import { useToast } from '@/components/ui/Toast';
 import { InfoTile, ProgressSteps } from '@/components/dashboard/blocks';
 
@@ -492,6 +494,9 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
   const [mapOpen, setMapOpen] = useState(false);
   const [code, setCode] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
+  const [verifyDone, setVerifyDone] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [localBusy, setLocalBusy] = useState('');
   const [confirmRelease, setConfirmRelease] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
@@ -526,31 +531,47 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
     }
   }
 
-  async function verifyCode(event) {
-    event.preventDefault();
-    const trimmed = code.trim();
-    if (!trimmed) {
-      toast.error('Enter the pickup code', 'Ask the donor for the 6-digit pickup code, then tap Verify code.');
-      return;
-    }
-    if (!task.requestId) {
-      toast.error('Pickup reference missing', 'Refresh your tasks and try again. If it still fails, report an issue on this task.');
-      return;
-    }
+  async function runVerify(body) {
     setVerifying(true);
+    setVerifyError('');
     try {
-      const res = await apiFetch('/api/pickups/verify', {
-        method: 'POST',
-        body: { requestId: task.requestId, code: trimmed },
-      });
+      const res = await apiFetch('/api/pickups/verify', { method: 'POST', body });
+      setVerifyDone(true);
       toast.success('Pickup code verified', res.message || 'Now tap "Food collected" to confirm you have the food.');
       setCode('');
+      setScannerOpen(false);
       await onChanged?.({ silent: true });
     } catch (err) {
+      setVerifyError(err.message);
       toast.error('Code not verified', err.message);
     } finally {
       setVerifying(false);
     }
+  }
+
+  async function verifyCode(event) {
+    event.preventDefault();
+    const trimmed = code.trim();
+    if (trimmed.length !== 6) {
+      setVerifyError('Enter the full 6-digit pickup code shown by the donor.');
+      return;
+    }
+    if (!task.requestId) {
+      setVerifyError('Pickup reference missing. Refresh your tasks and try again.');
+      return;
+    }
+    await runVerify({ requestId: task.requestId, code: trimmed });
+  }
+
+  async function verifyScanned(parsed) {
+    if (parsed.code) {
+      setScannerOpen(false);
+      setCode(parsed.code);
+      setVerifyError('');
+      toast.success('QR code scanned', 'Now tap Verify pickup.');
+      return;
+    }
+    await runVerify({ token: parsed.token, requestId: task.requestId || undefined });
   }
 
   async function submitIssue(event) {
@@ -800,28 +821,66 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
           ) : null}
 
           {showAction && task.status === 'arrived' ? (
-            <form onSubmit={verifyCode} className="mt-4 rounded-2xl border border-emerald-100 bg-mint/50 px-4 py-4">
-              <label htmlFor={`pickup-code-${task.id}`} className="flex items-center gap-2 text-sm font-bold text-ink">
-                <Icon icon={faKey} className="h-4 w-4 text-emerald" />
-                Verify the pickup code
-              </label>
-              <p className="mt-1 text-[13px] leading-relaxed text-muted">
-                Ask the donor for the 6-digit code and verify it here. You can mark the food collected only after the code is verified.
-              </p>
-              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                <input
-                  id={`pickup-code-${task.id}`}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  placeholder="6-digit code"
-                  disabled={verifying}
-                  className="num min-h-12 flex-1 rounded-xl border border-line bg-graphite px-4 text-base font-bold tracking-[0.3em] text-ink outline-none transition placeholder:font-medium placeholder:tracking-normal placeholder:text-muted/70 focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
-                />
-                <Button type="submit" size="sm" className="min-h-12 px-5" loading={verifying} disabled={verifying || code.trim().length === 0}>
-                  {verifying ? 'Verifying…' : 'Verify code'}
-                </Button>
+            <form
+              onSubmit={verifyCode}
+              className="relative mt-4 overflow-hidden rounded-3xl bg-gradient-to-br from-forest-900 via-forest to-emerald p-5 text-white shadow-lift"
+            >
+              <div className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-fresh/25 blur-2xl" aria-hidden="true" />
+              <div className="relative">
+                <p className="flex items-center gap-2 text-sm font-bold text-white">
+                  <Icon icon={faKey} className="h-4 w-4 text-emerald-50" />
+                  Verify pickup handover
+                  <span className="num ml-auto text-xs font-semibold text-white/60">{code.length}/6</span>
+                </p>
+                <p className="mt-1 text-[13px] leading-relaxed text-white/75">
+                  Ask the donor for the 6-digit code or scan their QR. You can mark the food collected only after
+                  verification succeeds.
+                </p>
+                <div className="mt-4">
+                  <OtpBoxes
+                    value={code}
+                    onChange={(next) => {
+                      setCode(next);
+                      setVerifyError('');
+                    }}
+                    disabled={verifying || verifyDone}
+                    invalid={!!verifyError}
+                    idPrefix={`pickup-code-${task.id}`}
+                  />
+                </div>
+                {verifyError ? (
+                  <p className="mt-3 flex items-start gap-2 rounded-2xl border border-danger/50 bg-danger/15 px-4 py-3 text-sm leading-relaxed text-white" role="alert">
+                    <Icon icon={faTriangleExclamation} className="mt-0.5 h-4 w-4 shrink-0" />
+                    {verifyError}
+                  </p>
+                ) : null}
+                {verifyDone ? (
+                  <p className="mt-3 flex items-start gap-2 rounded-2xl border border-fresh/50 bg-fresh/15 px-4 py-3 text-sm font-semibold leading-relaxed text-white" role="status">
+                    <Icon icon={faCircleCheck} className="mt-0.5 h-4 w-4 shrink-0" />
+                    Pickup verified. Now tap &quot;Food collected&quot;.
+                  </p>
+                ) : null}
+                {scannerOpen ? (
+                  <div className="mt-3">
+                    <QrScanner onScan={verifyScanned} onClose={() => setScannerOpen(false)} />
+                  </div>
+                ) : null}
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <Button type="submit" size="sm" className="min-h-12 flex-1 px-5" loading={verifying} disabled={verifying || verifyDone || code.length !== 6}>
+                    {verifying ? 'Verifying…' : verifyDone ? 'Verified' : 'Verify pickup'}
+                  </Button>
+                  {!scannerOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setScannerOpen(true)}
+                      disabled={verifying || verifyDone}
+                      className="flex min-h-12 items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold text-white ring-1 ring-white/30 transition hover:bg-white/10 disabled:opacity-60"
+                    >
+                      <Icon icon={faCamera} className="h-4 w-4" />
+                      Scan QR
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </form>
           ) : null}

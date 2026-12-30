@@ -195,13 +195,13 @@ async function main() {
   check('donor sees 6-digit pickup code', typeof code === 'string' && code.length === 6);
   const wrong = code === '000000' ? '111111' : '000000';
   const wrongRes = await winner.req('POST', '/api/pickups/verify', { requestId, code: wrong });
-  check('wrong pickup code rejected', wrongRes.status === 400, `status ${wrongRes.status}`);
+  check('wrong pickup code rejected (invalid_code)', wrongRes.status === 400 && wrongRes.data?.code === 'invalid_code', `status ${wrongRes.status} code ${wrongRes.data?.code}`);
   const loserVerify = await loser.req('POST', '/api/pickups/verify', { requestId, code });
-  check('other volunteer cannot verify pickup', loserVerify.status === 403, `status ${loserVerify.status}`);
+  check('other volunteer cannot verify pickup (unauthorized_volunteer)', loserVerify.status === 403 && loserVerify.data?.code === 'unauthorized_volunteer', `status ${loserVerify.status} code ${loserVerify.data?.code}`);
   const verify = await winner.req('POST', '/api/pickups/verify', { requestId, code });
   check('assigned volunteer verifies pickup code', verify.status === 200, `status ${verify.status} ${verify.text.slice(0, 120)}`);
   const reuse = await winner.req('POST', '/api/pickups/verify', { requestId, code });
-  check('pickup code reuse blocked', reuse.status === 409, `status ${reuse.status}`);
+  check('pickup code reuse blocked (used_code)', reuse.status === 409 && reuse.data?.code === 'used_code', `status ${reuse.status} code ${reuse.data?.code}`);
 
   for (const status of ['collected', 'delivering', 'arrived_dropoff', 'delivered']) {
     const res = await winner.req('PATCH', '/api/volunteer/tasks', { assignmentId: taskId, status });
@@ -258,8 +258,26 @@ async function main() {
     `status ${regen.status}`);
   const oldVerify = await welfare.req('POST', '/api/pickups/verify', { requestId: regenFlow.requestId, code: oldCode });
   check('old code invalid after regeneration', oldVerify.status === 400, `status ${oldVerify.status}`);
-  const newVerify = await welfare.req('POST', '/api/pickups/verify', { requestId: regenFlow.requestId, code: newCode });
-  check('welfare verifies direct-collection pickup', newVerify.status === 200, `status ${newVerify.status}`);
+  const donorQr = await donor.req('GET', '/api/pickups');
+  const qrItem = (donorQr.data?.pickups || []).find((i) => i.requestId === regenFlow.requestId);
+  const qrToken = qrItem?.qrPayload ? new URL(qrItem.qrPayload, BASE).searchParams.get('token') : null;
+  check('donor QR payload carries token', !!qrToken);
+  const wrongDonation = await welfare.req('POST', '/api/pickups/verify', { token: qrToken, requestId });
+  check('QR for wrong donation blocked (wrong_donation)',
+    wrongDonation.status === 400 && wrongDonation.data?.code === 'wrong_donation',
+    `status ${wrongDonation.status} code ${wrongDonation.data?.code}`);
+  const badQr = await welfare.req('POST', '/api/pickups/verify', { token: 'not-a-real-token-123456' });
+  check('invalid QR token blocked (invalid_qr)',
+    badQr.status === 400 && badQr.data?.code === 'invalid_qr',
+    `status ${badQr.status} code ${badQr.data?.code}`);
+  const concurrent = await Promise.all([
+    welfare.req('POST', '/api/pickups/verify', { token: qrToken, requestId: regenFlow.requestId }),
+    welfare.req('POST', '/api/pickups/verify', { requestId: regenFlow.requestId, code: newCode }),
+  ]);
+  check('concurrent QR+code verification: exactly one wins',
+    concurrent.filter((r) => r.status === 200).length === 1 &&
+      concurrent.filter((r) => r.status === 409).length === 1,
+    `statuses ${concurrent.map((r) => r.status).join(',')}`);
   const directDist = await welfare.req('POST', '/api/welfare/distributions', {
     donationId: regenDonation.id, quantityDistributed: 10, beneficiaries: 10,
     location: '[TEST] Community kitchen, Gulshan-e-Iqbal', area: 'Gulshan-e-Iqbal',

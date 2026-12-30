@@ -15,11 +15,13 @@ import {
   faRotateRight,
   faShieldHalved,
   faTruckFast,
+  faCamera,
+  faMagnifyingGlass,
 } from '@fortawesome/free-solid-svg-icons';
 import { useFetch } from '@/hooks/useFetch';
 import { apiFetch } from '@/utils/api';
 import { categoryImage, normalizeCollectionMethod, unitLabel } from '@/lib/constants';
-import { formatDateTime, formatQuantity, formatShortDateTime, timeUntil } from '@/utils/format';
+import { formatDateTime, formatQuantity, formatShortDateTime } from '@/utils/format';
 import { cn } from '@/utils/cn';
 import Icon from '@/components/ui/Icon';
 import PageHeader from '@/components/dashboard/PageHeader';
@@ -32,77 +34,8 @@ import { PageLoader } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import Stagger from '@/components/dashboard/Stagger';
 import { ErrorCard, InfoTile } from '@/components/dashboard/blocks';
-
-// Six-box one-time-code entry with paste and auto-advance.
-function CodeBoxes({ value, onChange, disabled, invalid }) {
-  const refs = useRef([]);
-  const digits = Array.from({ length: 6 }, (_, i) => value[i] || '');
-
-  function setDigit(index, digit) {
-    const next = digits.slice();
-    next[index] = digit;
-    onChange(next.join('').replace(/\D/g, '').slice(0, 6));
-  }
-
-  function handleChange(index, raw) {
-    const clean = raw.replace(/\D/g, '');
-    if (!clean) {
-      setDigit(index, '');
-      return;
-    }
-    if (clean.length > 1) {
-      onChange(clean.slice(0, 6));
-      refs.current[Math.min(clean.length, 5)]?.focus();
-      return;
-    }
-    setDigit(index, clean);
-    if (index < 5) refs.current[index + 1]?.focus();
-  }
-
-  function handleKeyDown(index, event) {
-    if (event.key === 'Backspace' && !digits[index] && index > 0) {
-      event.preventDefault();
-      setDigit(index - 1, '');
-      refs.current[index - 1]?.focus();
-    }
-    if (event.key === 'ArrowLeft' && index > 0) refs.current[index - 1]?.focus();
-    if (event.key === 'ArrowRight' && index < 5) refs.current[index + 1]?.focus();
-  }
-
-  return (
-    <div className="flex justify-between gap-2 sm:justify-start sm:gap-2.5" role="group" aria-label="6-digit pickup code">
-      {digits.map((digit, index) => (
-        <input
-          key={index}
-          ref={(el) => {
-            refs.current[index] = el;
-          }}
-          value={digit}
-          onChange={(e) => handleChange(index, e.target.value)}
-          onKeyDown={(e) => handleKeyDown(index, e)}
-          onPaste={(e) => {
-            e.preventDefault();
-            const clean = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 6);
-            if (clean) {
-              onChange(clean);
-              refs.current[Math.min(clean.length, 5)]?.focus();
-            }
-          }}
-          inputMode="numeric"
-          autoComplete={index === 0 ? 'one-time-code' : 'off'}
-          aria-label={`Digit ${index + 1} of 6`}
-          disabled={disabled}
-          className={cn(
-            'num h-14 w-full min-w-0 max-w-14 flex-1 rounded-2xl border-2 bg-white/10 text-center font-display text-2xl font-extrabold text-white caret-fresh outline-none backdrop-blur transition placeholder:text-white/25 focus:border-fresh focus:bg-white/15 focus:ring-4 focus:ring-fresh/20 disabled:opacity-50 sm:h-16 sm:text-[28px]',
-            digit ? 'border-fresh/70' : 'border-white/20',
-            invalid && 'border-danger/80'
-          )}
-          placeholder="•"
-        />
-      ))}
-    </div>
-  );
-}
+import { OtpBoxes, QrScanner, ExpiryCountdown } from '@/components/pickup/verifyUi';
+import { gsap } from '@/components/anim/gsap';
 
 export default function VerifyPickup({ token = '', presetRequestId = '' }) {
   const router = useRouter();
@@ -116,6 +49,9 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
   const [formError, setFormError] = useState('');
   const [result, setResult] = useState(null);
   const [qrState, setQrState] = useState({ status: token ? 'loading' : 'idle', message: '' });
+  const [search, setSearch] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const panelRef = useRef(null);
 
   const pickups = data?.pickups || [];
   // Only direct collection is verified by the organization. Volunteer
@@ -130,6 +66,16 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
       p.status === 'active' &&
       normalizeCollectionMethod(p.collectionMethod) === 'volunteer_delivery'
   );
+  const query = search.trim().toLowerCase();
+  const visibleVerifiable = query
+    ? verifiable.filter((p) =>
+        [p.donation?.title, p.donation?.pickupArea, p.donation?.donorName, p.organization?.orgName]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(query)
+      )
+    : verifiable;
   const selected = verifiable.find((p) => p.requestId === selectedId) || null;
   const activeCount = verifiable.filter((p) => p.status === 'active').length;
 
@@ -149,6 +95,42 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
       }
     })();
   }, [token, toast]);
+
+  useEffect(() => {
+    if (panelRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      gsap.fromTo(panelRef.current, { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: 0.45, ease: 'power2.out' });
+    }
+  }, []);
+
+  function shakePanel() {
+    if (panelRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      gsap.fromTo(panelRef.current, { x: 0 }, { x: -7, duration: 0.06, repeat: 5, yoyo: true, ease: 'power1.inOut', clearProps: 'x' });
+    }
+  }
+
+  async function verifyScanned(parsed) {
+    setScannerOpen(false);
+    if (parsed.code) {
+      setCode(parsed.code);
+      setFormError('');
+      toast.success('QR code scanned', 'Now tap Verify pickup.');
+      return;
+    }
+    setSubmitting(true);
+    setFormError('');
+    try {
+      const res = await apiFetch('/api/pickups/verify', { method: 'POST', body: { token: parsed.token, requestId: selectedId || undefined } });
+      setResult(res);
+      toast.success('Pickup verified', res.message);
+      reload({ silent: true });
+    } catch (err) {
+      setFormError(err.message);
+      shakePanel();
+      toast.error('QR verification failed', err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function submitCode(event) {
     event.preventDefault();
@@ -171,6 +153,7 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
       reload({ silent: true });
     } catch (err) {
       setFormError(err.message);
+      shakePanel();
       toast.error('Verification failed', err.message);
     } finally {
       setSubmitting(false);
@@ -277,7 +260,7 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
 
       <div className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr] lg:items-start">
         {/* Scanner-style verification panel */}
-        <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-forest-900 via-forest to-emerald p-6 text-white shadow-lift sm:p-7">
+        <section ref={panelRef} className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-forest-900 via-forest to-emerald p-6 text-white shadow-lift sm:p-7">
           <div
             className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-fresh/25 blur-3xl"
             aria-hidden="true"
@@ -332,12 +315,35 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
                       {selected.donation?.pickupAddress || selected.donation?.pickupArea}
                     </span>
                     {selected.expiresAt && selected.status === 'active' ? (
-                      <span>Code valid until {formatShortDateTime(selected.expiresAt)} · {timeUntil(selected.expiresAt)}</span>
+                      <span>
+                        Code valid until {formatShortDateTime(selected.expiresAt)} ·{' '}
+                        <ExpiryCountdown expiresAt={selected.expiresAt} />
+                      </span>
                     ) : null}
                     {selected.status === 'expired' ? <span className="font-semibold text-[#A9DCC2]">This code expired — ask the donor for a new one.</span> : null}
                   </p>
                 ) : null}
               </div>
+
+              {selected ? (
+                <dl className="grid grid-cols-2 gap-2 text-xs">
+                  {[
+                    ['Donation', selected.donation?.title],
+                    ['Quantity', selected.donation ? formatQuantity(selected.donation.quantity, unitLabel(selected.donation.quantityUnit)) : null],
+                    ['Donor', selected.donation?.donorName],
+                    ['Organization', selected.organization?.orgName],
+                    ['Pickup status', selected.status === 'expired' ? 'Code expired' : 'Ready for pickup'],
+                    ['Collection', 'Organization direct collection'],
+                  ]
+                    .filter(([, v]) => v)
+                    .map(([label, value]) => (
+                      <div key={label} className="rounded-xl bg-white/10 px-3 py-2 ring-1 ring-white/10">
+                        <dt className="font-semibold uppercase tracking-wider text-white/55">{label}</dt>
+                        <dd className="mt-0.5 truncate font-bold text-white">{value}</dd>
+                      </div>
+                    ))}
+                </dl>
+              ) : null}
 
               <div>
                 <p className="mb-2 flex items-center gap-2 text-sm font-medium text-white">
@@ -345,7 +351,7 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
                   6-digit pickup code
                   <span className="num ml-auto text-xs font-semibold text-white/60">{code.length}/6</span>
                 </p>
-                <CodeBoxes
+                <OtpBoxes
                   value={code}
                   onChange={(next) => {
                     setCode(next);
@@ -366,6 +372,20 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
                   <p>{formError}</p>
                 </div>
               ) : null}
+
+              {scannerOpen ? (
+                <QrScanner onScan={verifyScanned} onClose={() => setScannerOpen(false)} />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  disabled={submitting}
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold text-white ring-1 ring-white/30 transition hover:bg-white/10 disabled:opacity-60"
+                >
+                  <Icon icon={faCamera} className="h-4 w-4" />
+                  Scan donor QR code
+                </button>
+              )}
 
               <Button
                 type="submit"
@@ -401,6 +421,17 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
             </button>
           </div>
 
+          <label className="relative mb-3 block">
+            <span className="sr-only">Search ready donations</span>
+            <Icon icon={faMagnifyingGlass} className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search donation, donor or area…"
+              className="min-h-11 w-full rounded-xl border border-line bg-white pl-10 pr-3 text-sm text-ink outline-none transition placeholder:text-muted/70 focus:border-emerald focus:ring-4 focus:ring-emerald/10"
+            />
+          </label>
+
           {loading ? (
             <PageLoader label="Loading pickups…" />
           ) : error ? (
@@ -416,9 +447,11 @@ export default function VerifyPickup({ token = '', presetRequestId = '' }) {
                 </Button>
               }
             />
+          ) : visibleVerifiable.length === 0 ? (
+            <EmptyState icon={faMagnifyingGlass} title="No matching donations" description="Try a different search, or clear it to see every ready pickup." />
           ) : (
-            <Stagger depKey={verifiable.map((p) => p.requestId).join(',')} className="space-y-3" stagger={0.05}>
-              {verifiable.map((p) => {
+            <Stagger depKey={visibleVerifiable.map((p) => p.requestId).join(',')} className="space-y-3" stagger={0.05}>
+              {visibleVerifiable.map((p) => {
                 const d = p.donation;
                 const isSelected = p.requestId === selectedId;
                 const expired = p.status === 'expired';
