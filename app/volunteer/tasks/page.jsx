@@ -104,7 +104,7 @@ function TasksSkeleton() {
       {[0, 1, 2].map((i) => (
         <div
           key={i}
-          className="rounded-3xl border border-emerald-300/[0.14] bg-[linear-gradient(160deg,rgba(34,47,41,0.82),rgba(18,26,22,0.78))] p-5 backdrop-blur-xl sm:p-6"
+          className="rounded-3xl border border-line bg-graphite p-5 sm:p-6"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -226,7 +226,7 @@ export default function VolunteerTasksPage() {
 
       {profilePending ? (
         <p
-          className="mb-5 flex items-start gap-2.5 rounded-2xl border border-amber-300/30 bg-amber-400/10 px-4 py-3.5 text-sm leading-relaxed text-amber-200"
+          className="mb-5 flex items-start gap-2.5 rounded-2xl border border-amberbrand/40 bg-[#FBF3E2] px-4 py-3.5 text-sm leading-relaxed text-[#96690F]"
           role="status"
         >
           <Icon icon={faTriangleExclamation} className="mt-0.5 h-4 w-4 shrink-0" />
@@ -239,7 +239,7 @@ export default function VolunteerTasksPage() {
 
       <div className="mb-3 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
         <div
-          className="scrollbar-thin flex gap-1.5 overflow-x-auto rounded-2xl border border-emerald-300/[0.14] bg-[rgba(18,26,22,0.72)] p-1.5 backdrop-blur-xl"
+          className="scrollbar-thin flex gap-1.5 overflow-x-auto rounded-2xl border border-line bg-graphite p-1.5"
           role="tablist"
           aria-label="Task categories"
         >
@@ -255,15 +255,15 @@ export default function VolunteerTasksPage() {
                 className={cn(
                   'inline-flex min-h-12 shrink-0 items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition active:scale-[0.98]',
                   selected
-                    ? 'bg-gradient-to-r from-emerald-500 to-teal-500 font-bold text-white shadow-[0_10px_24px_-10px_rgba(16,185,129,0.8)]'
-                    : 'text-[#A9BAB1] hover:bg-white/[0.06] hover:text-white'
+                    ? 'bg-gradient-to-r from-emeralddeep to-softemerald font-bold text-white shadow-[0_10px_24px_-10px_rgba(7,92,66,0.55)]'
+                    : 'text-cream hover:bg-mint/60 hover:text-softemerald'
                 )}
               >
                 {label}
                 <span
                   className={cn(
                     'num rounded-full px-2 py-0.5 text-[11px] font-extrabold leading-none',
-                    selected ? 'bg-white/25 text-white' : 'bg-white/[0.08] text-[#A9BAB1]'
+                    selected ? 'bg-white/25 text-white' : 'bg-mint text-softemerald'
                   )}
                 >
                   {counts[value] ?? 0}
@@ -274,7 +274,7 @@ export default function VolunteerTasksPage() {
         </div>
 
         <div className="relative w-full shrink-0 xl:max-w-xs">
-          <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#A9BAB1]">
+          <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-softemerald">
             <Icon icon={faMagnifyingGlass} className="h-4 w-4" />
           </span>
           <input
@@ -283,14 +283,14 @@ export default function VolunteerTasksPage() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search tasks, areas, organizations…"
             aria-label="Search tasks"
-            className="min-h-12 w-full rounded-2xl border border-emerald-300/[0.14] bg-[rgba(18,26,22,0.72)] py-3 pl-11 pr-12 text-sm text-[#F2F7F4] outline-none backdrop-blur-xl transition placeholder:text-[#A9BAB1]/70 focus:border-emerald-400/60 focus:ring-4 focus:ring-emerald-400/15"
+            className="min-h-12 w-full rounded-2xl border border-line bg-graphite py-3 pl-11 pr-12 text-sm text-ink outline-none transition placeholder:text-muted/70 focus:border-emerald focus:ring-4 focus:ring-emerald/10"
           />
           {search ? (
             <button
               type="button"
               onClick={() => setSearch('')}
               aria-label="Clear search"
-              className="absolute right-1.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-[#A9BAB1] transition hover:bg-white/[0.08] hover:text-white"
+              className="absolute right-1.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-muted transition hover:bg-soft hover:text-softemerald"
             >
               <Icon icon={faXmark} className="h-4 w-4" />
             </button>
@@ -298,13 +298,13 @@ export default function VolunteerTasksPage() {
         </div>
       </div>
 
-      <p className="mb-5 px-1 text-[13px] leading-relaxed text-[#A9BAB1]" role="status">
+      <p className="mb-5 px-1 text-[13px] leading-relaxed text-muted" role="status">
         {activeTab.hint}
       </p>
 
       {error && data ? (
         <p
-          className="mb-5 flex flex-wrap items-center gap-2 rounded-2xl border border-red-300/30 bg-red-400/10 px-4 py-3 text-sm font-medium text-red-200"
+          className="mb-5 flex flex-wrap items-center gap-2 rounded-2xl border border-[#EFC4BE] bg-[#FBEAE7] px-4 py-3 text-sm font-medium text-[#B23A2E]"
           role="alert"
         >
           <Icon icon={faTriangleExclamation} className="h-4 w-4 shrink-0" />

@@ -12,6 +12,7 @@ import dynamic from 'next/dynamic';
 import {
   faBoxOpen,
   faBuilding,
+  faChevronDown,
   faClipboardCheck,
   faHandHoldingHeart,
   faUsers,
@@ -407,7 +408,9 @@ const STEP_INDEX = {
 export function taskSteps(status) {
   const index = STEP_INDEX[status];
   if (index === undefined) {
-    return STEP_LABELS.map((label) => ({ label, state: 'bad' }));
+    // Cancelled/declined/closed: stages were skipped, not failed —
+    // neutral grey chips, no red crosses and no 0% progress.
+    return STEP_LABELS.map((label) => ({ label, state: 'skipped' }));
   }
   return STEP_LABELS.map((label, i) => ({
     label,
@@ -424,8 +427,13 @@ export function OpsBadge({ status, label, className, closedByOrg = false, closur
       : ASSIGNMENT_META[status]
         ? meta.label
         : label || meta.label;
+  const tone = closedByOrg
+    ? 'amber'
+    : closureType === 'donation_closed' || ['cancelled', 'declined'].includes(status)
+      ? 'slate'
+      : meta.tone;
   return (
-    <Badge tone={meta.tone} className={cn('capitalize', className)}>
+    <Badge tone={tone} className={cn('shrink-0 capitalize', className)}>
       {text}
     </Badge>
   );
@@ -566,7 +574,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
   ].filter(Boolean);
 
   return (
-    <article className="card overflow-hidden transition hover:shadow-lift">
+    <article className="card min-w-0 overflow-hidden transition hover:shadow-lift">
       <div className="flex flex-col gap-5 p-5 sm:p-6 lg:flex-row lg:items-start">
         <span className="relative hidden h-24 w-24 shrink-0 overflow-hidden rounded-2xl bg-emerald-50 sm:block">
           <FoodImage src={task.imageUrl || categoryImage(task.category)} alt={task.title} sizes="96px" />
@@ -618,7 +626,41 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
             </div>
           ) : null}
 
-          <ProgressSteps steps={taskSteps(task.status)} className="mt-4" />
+          {closedByOrg || isDonationClosed(task) || ['cancelled', 'declined'].includes(task.status) ? (
+            <p
+              className={cn(
+                'mt-4 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-[13px] leading-relaxed',
+                closedByOrg
+                  ? 'border-amberbrand/40 bg-[#FBF3E2] text-[#7A5A12]'
+                  : 'border-line bg-soft/70 text-cream'
+              )}
+              role="status"
+            >
+              <Icon
+                icon={closedByOrg ? faBuilding : faCircleCheck}
+                className={cn('mt-0.5 h-4 w-4 shrink-0', closedByOrg ? 'text-[#96690F]' : 'text-softemerald')}
+              />
+              <span>
+                <strong className="font-bold">
+                  {closedByOrg
+                    ? 'Organization collected directly — no volunteer delivery was needed.'
+                    : isDonationClosed(task)
+                      ? 'Donation closed — no volunteer delivery was needed.'
+                      : task.status === 'declined'
+                        ? 'This task was declined — no delivery was completed.'
+                        : 'This task was cancelled — no delivery was completed.'}
+                </strong>{' '}
+                {closedByOrg
+                  ? 'The organization picked this food up itself, so this delivery was closed.'
+                  : isDonationClosed(task)
+                    ? 'This donation is no longer available for pickup, so the task was closed. No action is needed from you.'
+                    : 'This task is closed and no action is needed from you.'}
+                {task.cancelReason ? ` ${task.cancelReason}` : ''}
+              </span>
+            </p>
+          ) : (
+            <ProgressSteps steps={taskSteps(task.status)} className="mt-4" />
+          )}
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <InfoTile
@@ -681,25 +723,6 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
             </div>
           ) : null}
 
-          {closedByOrg ? (
-            <p className="mt-3 flex items-start gap-2 rounded-2xl border border-emerald-100 bg-mint/60 px-4 py-3 text-[13px] leading-relaxed text-muted" role="status">
-              <Icon icon={faBuilding} className="mt-0.5 h-4 w-4 shrink-0 text-emerald" />
-              <span>
-                <strong className="font-bold text-ink">{CLOSED_BY_ORG_LABEL}.</strong> The organization picked this
-                food up itself, so this delivery was closed and no volunteer trip was needed.
-                {task.cancelReason ? ` ${task.cancelReason}` : ''}
-              </span>
-            </p>
-          ) : null}
-          {isDonationClosed(task) ? (
-            <p className="mt-3 flex items-start gap-2 rounded-2xl border border-line bg-canvas px-4 py-3 text-[13px] leading-relaxed text-muted" role="status">
-              <Icon icon={faCircleCheck} className="mt-0.5 h-4 w-4 shrink-0 text-emerald" />
-              <span>
-                <strong className="font-bold text-ink">Donation closed — task closed.</strong> This donation
-                is no longer available for pickup, so the task was closed. No action is needed from you.
-              </span>
-            </p>
-          ) : null}
           {task.status === 'available' ? (
             <p className="mt-3 flex items-start gap-2 rounded-2xl border border-line bg-canvas px-4 py-3 text-[13px] leading-relaxed text-muted" role="status">
               <Icon icon={faLock} className="mt-0.5 h-4 w-4 shrink-0 text-emerald" />
@@ -928,17 +951,20 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                   <label htmlFor={`issue-type-${task.id}`} className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-muted">
                     Issue type
                   </label>
-                  <select
-                    id={`issue-type-${task.id}`}
-                    value={issueType}
-                    onChange={(e) => setIssueType(e.target.value)}
-                    disabled={anyBusy}
-                    className="min-h-12 w-full rounded-xl border border-line bg-graphite px-3 text-sm font-medium text-ink outline-none transition focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
-                  >
-                    <option value="pickup">Pickup issue</option>
-                    <option value="delivery">Delivery issue</option>
-                    <option value="other">Other</option>
-                  </select>
+                  <span className="relative block">
+                    <select
+                      id={`issue-type-${task.id}`}
+                      value={issueType}
+                      onChange={(e) => setIssueType(e.target.value)}
+                      disabled={anyBusy}
+                      className="min-h-12 w-full cursor-pointer appearance-none rounded-xl border border-line bg-graphite px-3 pr-9 text-sm font-medium text-ink outline-none transition hover:border-emerald/40 focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
+                    >
+                      <option value="pickup">Pickup issue</option>
+                      <option value="delivery">Delivery issue</option>
+                      <option value="other">Other</option>
+                    </select>
+                    <Icon icon={faChevronDown} className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-softemerald" />
+                  </span>
                 </div>
                 <div>
                   <label htmlFor={`issue-message-${task.id}`} className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-muted">

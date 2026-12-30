@@ -6,6 +6,7 @@ import {
   faCheck,
   faCircleExclamation,
   faClock,
+  faMinus,
   faRotateRight,
   faTriangleExclamation,
   faXmark,
@@ -123,14 +124,20 @@ export function AlertBanner({ tone = 'amber', icon = faTriangleExclamation, titl
 }
 
 // Lifecycle progress: a filled track plus labelled step tiles.
-// steps: [{ label, state: 'done' | 'current' | 'todo' | 'bad', at }]
+// steps: [{ label, state: 'done' | 'current' | 'todo' | 'bad' | 'skipped', at }]
+// 'skipped' = stage never happened because the task closed neutrally
+// (e.g. organization collected directly): grey chips, no progress bar.
 export function ProgressSteps({ steps = [], className }) {
   if (!steps.length) return null;
   const doneCount = steps.filter((s) => s.state === 'done').length;
   const pct = Math.round((doneCount / steps.length) * 100);
-  const cols = steps.length >= 5 ? 'grid-cols-2 sm:grid-cols-5' : steps.length === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3';
+  const allSkipped = steps.every((s) => s.state === 'skipped');
+  // Breakpoints chosen so chips never clip inside narrower cards
+  // (e.g. the overview priority-task column), not just full-width lists.
+  const cols = steps.length >= 5 ? 'grid-cols-2 md:grid-cols-3 2xl:grid-cols-5' : steps.length === 4 ? 'grid-cols-2 lg:grid-cols-4' : 'grid-cols-3';
   return (
     <div className={className}>
+      {allSkipped ? null : (
       <div className="flex items-center gap-3">
         <div className="h-2 flex-1 overflow-hidden rounded-full bg-soft" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Progress">
           <div
@@ -140,29 +147,32 @@ export function ProgressSteps({ steps = [], className }) {
         </div>
         <span className="num shrink-0 text-xs font-bold text-softemerald">{pct}%</span>
       </div>
-      <ol className={cn('mt-3 grid gap-2', cols)}>
+      )}
+      <ol className={cn('grid gap-2', cols, !allSkipped && 'mt-3')}>
         {steps.map((step) => (
           <li
             key={step.label}
             className={cn(
-              'rounded-xl border px-3 py-2.5 transition',
+              'min-w-0 rounded-xl border px-3 py-2.5 transition',
               step.state === 'done' && 'border-emerald-100 bg-mint/60',
               step.state === 'current' && 'border-emerald/50 bg-graphite shadow-soft ring-2 ring-emerald/10',
               step.state === 'todo' && 'border-line bg-canvas',
-              step.state === 'bad' && 'border-[#EFC4BE] bg-[#FBEAE7]'
+              step.state === 'bad' && 'border-[#EFC4BE] bg-[#FBEAE7]',
+              step.state === 'skipped' && 'border-line bg-soft/60'
             )}
           >
             <p
               className={cn(
-                'flex items-center gap-1.5 text-xs font-semibold leading-snug',
+                'flex min-w-0 items-center gap-1.5 text-xs font-semibold leading-snug',
                 step.state === 'done' && 'text-softemerald',
                 step.state === 'current' && 'text-emerald',
                 step.state === 'todo' && 'text-muted',
-                step.state === 'bad' && 'text-[#B23A2E]'
+                step.state === 'bad' && 'text-[#B23A2E]',
+                step.state === 'skipped' && 'text-muted'
               )}
             >
               <Icon
-                icon={step.state === 'done' ? faCheck : step.state === 'bad' ? faXmark : faClock}
+                icon={step.state === 'done' ? faCheck : step.state === 'bad' ? faXmark : step.state === 'skipped' ? faMinus : faClock}
                 className={cn('h-3.5 w-3.5 shrink-0', step.state === 'current' && 'animate-pulseSoft')}
               />
               {step.label}

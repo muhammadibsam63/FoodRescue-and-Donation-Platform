@@ -212,7 +212,7 @@ export default function VolunteerProfilePage() {
               </li>
             </ul>
             {volunteer.status === 'pending' ? (
-              <p className="mt-4 rounded-2xl border border-[#A9DCC2] bg-[#E8F7EF] px-4 py-3 text-[13px] leading-relaxed text-[#96690F]">
+              <p className="mt-4 rounded-2xl border border-amberbrand/40 bg-[#FBF3E2] px-4 py-3 text-[13px] leading-relaxed text-[#96690F]">
                 Your volunteer account is waiting for admin approval. Organizations can assign you tasks after approval.
               </p>
             ) : null}

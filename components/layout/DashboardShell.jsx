@@ -57,7 +57,7 @@ const ROLE_LABEL = { volunteer: 'Volunteer', ...BASE_ROLE_LABEL };
 const ROLE_IDENTITY = {
   donor: { tagline: 'Contribution', dot: 'bg-[#7BD8A8]' },
   welfare: { tagline: 'Discovery', dot: 'bg-[#7BD8A8]' },
-  volunteer: { tagline: 'Delivery', dot: 'bg-[#2DD4BF]' },
+  volunteer: { tagline: 'Delivery', dot: 'bg-[#7BD8A8]' },
   admin: { tagline: 'Operations', dot: 'bg-[#7BD8A8]' },
 };
 import { gsap, useGSAP } from '@/components/anim/gsap';
@@ -381,7 +381,7 @@ export default function DashboardShell({ role, user, children }) {
   const isVolunteer = role === 'volunteer';
 
   return (
-    <div ref={shellRef} className={cn('min-h-screen', isVolunteer ? 'fb-vol text-[#F2F7F4]' : 'bg-canvas')}>
+    <div ref={shellRef} className={cn('min-h-screen bg-canvas', isVolunteer && 'fb-vol')}>
       {/* Mobile overlay */}
       {mobileOpen ? (
         <div className="animate-backdrop fixed inset-0 z-40 bg-black/70 backdrop-blur-[2px] lg:hidden" onClick={() => setMobileOpen(false)} aria-hidden="true" />
@@ -391,15 +391,13 @@ export default function DashboardShell({ role, user, children }) {
       <aside
         className={cn(
           'fixed inset-y-0 left-0 z-50 flex w-[284px] max-w-[86vw] flex-col overflow-hidden text-white shadow-pop transition-transform duration-300 lg:translate-x-0 lg:shadow-none',
-          isVolunteer
-            ? 'border-r border-emerald-300/10 bg-[linear-gradient(180deg,#1A221E_0%,#121915_55%,#0B100E_100%)]'
-            : 'bg-[linear-gradient(180deg,#064A35_0%,#04382A_55%,#03291E_100%)]',
+          'bg-[linear-gradient(180deg,#064A35_0%,#04382A_55%,#03291E_100%)]',
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         )}
         aria-label="Dashboard navigation"
       >
-        <div className={cn('pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full blur-3xl', isVolunteer ? 'bg-teal-400/15' : 'bg-[#20A66A]/20')} aria-hidden="true" />
-        <div className={cn('pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full blur-3xl', isVolunteer ? 'bg-emerald-500/15' : 'bg-[#12865A]/25')} aria-hidden="true" />
+        <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-[#20A66A]/20 blur-3xl" aria-hidden="true" />
+        <div className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-[#12865A]/25 blur-3xl" aria-hidden="true" />
 
         <div className="relative flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-5">
           <Logo href={homeHref} variant="light" markClassName="h-9 w-9 shrink-0" />
@@ -459,17 +457,17 @@ export default function DashboardShell({ role, user, children }) {
         </nav>
 
         <div className="relative border-t border-white/10 p-3">
-          <div className="flex items-center gap-2.5 rounded-2xl border border-white/12 bg-white/[0.07] px-3 py-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[linear-gradient(135deg,#20A66A,#075C42)] text-sm font-extrabold text-white ring-2 ring-white/20">
+          <div className="flex min-w-0 items-center gap-2 rounded-2xl border border-white/12 bg-white/[0.07] px-2.5 py-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[linear-gradient(135deg,#20A66A,#075C42)] text-[13px] font-extrabold text-white ring-2 ring-white/20">
               {initialsText}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-[13px] font-bold leading-snug text-white">{user?.name}</p>
-              <p className="break-all text-[11px] leading-snug text-emerald-100/65">{user?.email}</p>
+              <p className="truncate text-[13px] font-bold leading-snug text-white" title={user?.name || undefined}>{user?.name}</p>
+              <p className="truncate text-[11px] leading-snug text-emerald-100/65" title={user?.email || undefined}>{user?.email}</p>
             </div>
             <Link
               href={PROFILE_LINK[role] || '#'}
-              className="shrink-0 rounded-lg p-2 text-emerald-100/75 transition hover:bg-white/10 hover:text-white"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-emerald-100/75 transition hover:bg-white/10 hover:text-white"
               aria-label="Edit profile"
               title="Edit profile"
             >
@@ -479,7 +477,7 @@ export default function DashboardShell({ role, user, children }) {
               type="button"
               onClick={signOut}
               disabled={signingOut}
-              className="shrink-0 rounded-lg p-2 text-emerald-100/75 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-emerald-100/75 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
               aria-label="Sign out"
               title="Sign out"
             >
@@ -492,12 +490,7 @@ export default function DashboardShell({ role, user, children }) {
       {/* Main column */}
       <div className="flex min-h-screen min-w-0 flex-col lg:pl-[284px]">
         <header
-          className={cn(
-            'sticky top-0 z-30 flex h-16 items-center gap-2.5 border-b px-4 sm:gap-3 sm:px-6',
-            isVolunteer
-              ? 'border-emerald-300/10 bg-[#0E1512]/85 backdrop-blur-xl'
-              : 'border-line bg-[#FAFCF9]'
-          )}
+          className="sticky top-0 z-30 flex h-16 items-center gap-2.5 border-b border-line bg-[#FAFCF9]/95 px-4 backdrop-blur-xl sm:gap-3 sm:px-6"
         >
           <button
             type="button"
@@ -523,14 +516,14 @@ export default function DashboardShell({ role, user, children }) {
           </div>
 
           <form onSubmit={submitSearch} className="relative hidden shrink-0 md:block" role="search">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted">
+            <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-softemerald">
               <Icon icon={faMagnifyingGlass} className="h-4 w-4" />
             </span>
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={role === 'welfare' ? 'Search food…' : role === 'volunteer' ? 'Search tasks…' : 'Search donations…'}
-              className="h-10 w-52 rounded-xl border border-line bg-canvas/70 pl-9 pr-3 text-sm text-ink outline-none transition placeholder:text-muted/70 focus:border-emerald focus:bg-charcoal focus:ring-4 focus:ring-emerald/10 xl:w-64"
+              className="h-11 w-56 rounded-full border border-line bg-graphite pl-10 pr-4 text-sm font-medium text-ink shadow-soft outline-none transition placeholder:font-normal placeholder:text-muted hover:border-emerald/40 focus:border-emerald focus:ring-4 focus:ring-emerald/10 xl:w-64"
               aria-label="Search"
             />
           </form>
@@ -646,7 +639,7 @@ export default function DashboardShell({ role, user, children }) {
               <div className="absolute right-0 top-12 z-50 w-64 max-w-[calc(100vw-2rem)] animate-pop overflow-hidden rounded-2xl border border-line bg-graphite shadow-pop">
                 <div className="border-b border-line bg-soft/60 px-4 py-3">
                   <p className="truncate text-sm font-bold text-ink">{user?.name}</p>
-                  <p className="break-all text-[11px] leading-snug text-emerald-100/65">{user?.email}</p>
+                  <p className="truncate text-xs leading-snug text-muted" title={user?.email || undefined}>{user?.email}</p>
                   <p className="mt-1.5 inline-flex rounded-full bg-mint px-2 py-0.5 text-[11px] font-bold text-softemerald">{ROLE_LABEL[role]}</p>
                   {user?.emailVerified === false ? (
                     <p className="mt-1.5 rounded-md bg-[#FBF3E2] px-2 py-1 text-[11px] font-medium text-[#96690F]">Email not verified yet</p>
@@ -727,7 +720,7 @@ export default function DashboardShell({ role, user, children }) {
       {/* Volunteer mobile bottom navigation (volunteer portal only) */}
       {isVolunteer && !mobileOpen ? (
         <nav className="fb-vol-bottomnav fixed inset-x-0 bottom-0 z-40 lg:hidden" aria-label="Volunteer">
-          <ul className="mx-auto grid max-w-xl grid-cols-5 px-1.5 pt-1.5">
+          <ul className="mx-auto grid max-w-xl grid-cols-5 px-1 pb-2 pt-1">
             {VOLUNTEER_BOTTOM_NAV.map((item) => {
               const active = itemMatches(item, pathname);
               const count = item.badge ? badges[item.badge] || 0 : 0;
@@ -738,16 +731,16 @@ export default function DashboardShell({ role, user, children }) {
                     aria-current={active ? 'page' : undefined}
                     aria-label={count > 0 ? `${item.label}, ${count} pending` : item.label}
                     className={cn(
-                      'relative flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[11px] font-semibold transition active:scale-[0.97]',
+                      'relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 rounded-2xl px-0.5 py-1.5 text-[10.5px] font-semibold leading-tight transition active:scale-[0.97]',
                       active
-                        ? 'bg-emerald-400/15 text-emerald-200 shadow-[inset_0_0_0_1px_rgba(52,211,153,0.35)]'
-                        : 'text-[#A9BAB1] hover:bg-white/[0.06] hover:text-white'
+                        ? 'bg-mint text-softemerald shadow-[inset_0_0_0_1px_rgba(18,134,90,0.25)]'
+                        : 'text-muted hover:bg-soft hover:text-softemerald'
                     )}
                   >
                     <span className="relative">
                       <Icon icon={item.icon} className="h-5 w-5" />
                       {count > 0 ? (
-                        <span className="num absolute -right-3 -top-2 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-teal-300 px-1 text-[10px] font-extrabold leading-none text-[#06231B]">
+                        <span className="num absolute -right-3 -top-2 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-softemerald px-1 text-[10px] font-extrabold leading-none text-white ring-2 ring-white">
                           {count > 99 ? '99+' : count}
                         </span>
                       ) : null}
