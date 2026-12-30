@@ -3,11 +3,17 @@ import User from '@/models/User';
 import DonorProfile from '@/models/DonorProfile';
 import WelfareOrganization from '@/models/WelfareOrganization';
 import VolunteerProfile from '@/models/VolunteerProfile';
-import { hashPassword, hashToken, randomToken, setSessionCookie, publicUser } from '@/lib/auth';
+import { hashPassword, publicUser } from '@/lib/auth';
 import { donorRegisterSchema, welfareRegisterSchema } from '@/lib/validation';
 import { ok, fail, readJson, handleError, checkRate, zodFail } from '@/lib/api';
 import { AREA_MAP, NOTIFICATION_TYPES } from '@/lib/constants';
-import { sendEmail, verificationEmail, appUrl, devLinksAllowed } from '@/lib/email';
+import { devLinksAllowed, isEmailConfigured } from '@/lib/email';
+import {
+  emailVerificationPending,
+  issueEmailCode,
+  resendCooldownRemainingMs,
+  sendVerificationCodeEmail,
+} from '@/lib/emailVerification';
 import { notifyAdmins } from '@/lib/notifications';
 import { logAudit, volunteerRegisterSchema } from '@/lib/volunteer';
 
@@ -35,26 +41,53 @@ export async function POST(req) {
     const data = parsed.data;
 
     await connectDB();
-    const existing = await User.findOne({ email: data.email }).lean();
+    const existing = await User.findOne({ email: data.email }).select(
+      '+emailVerificationLastSentAt'
+    );
     if (existing) {
+      // Unverified account: resume instead of dead-ending. A fresh code is
+      // sent (respecting the resend cooldown) and the user continues to
+      // the verify screen. The original password/profile are untouched.
+      if (emailVerificationPending(existing)) {
+        let emailSent = false;
+        let devCode;
+        if (resendCooldownRemainingMs(existing) === 0) {
+          const code = issueEmailCode(existing);
+          await existing.save();
+          const result = await sendVerificationCodeEmail(existing, code);
+          emailSent = result.delivered;
+          if (!result.delivered && devLinksAllowed()) devCode = code;
+        }
+        return ok({
+          requiresVerification: true,
+          resumed: true,
+          email: existing.email,
+          emailSent,
+          emailConfigured: isEmailConfigured(),
+          message: emailSent
+            ? 'This email is already registered but not verified. We sent a new 6-digit code.'
+            : 'This email is already registered but not verified. Enter the code from your email, or resend it from the verify screen.',
+          devCode,
+        });
+      }
       return fail('An account with this email already exists.', 409, {
         fields: { email: 'An account with this email already exists. Try signing in instead.' },
       });
     }
 
     const passwordHash = await hashPassword(data.password);
-    const verifyToken = randomToken(24);
     const area = AREA_MAP[data.area];
 
-    const user = await User.create({
+    const user = new User({
       name: data.name,
       email: data.email,
       passwordHash,
       role: accountType,
-      emailVerificationTokenHash: hashToken(verifyToken),
-      emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      lastLoginAt: new Date(),
+      emailVerified: false,
+      emailVerificationRequired: true,
     });
+    const verificationCode = issueEmailCode(user);
+    await user.save();
 
     try {
       if (accountType === 'donor') {
@@ -108,8 +141,7 @@ export async function POST(req) {
       throw profileError;
     }
 
-    const verifyUrl = appUrl(`/verify-email?token=${verifyToken}`);
-    const emailResult = await sendEmail({ to: data.email, ...verificationEmail(data.name, verifyUrl) });
+    const emailResult = await sendVerificationCodeEmail(user, verificationCode);
 
     if (accountType === 'welfare') {
       await notifyAdmins({
@@ -138,19 +170,21 @@ export async function POST(req) {
       req,
     });
 
-    await setSessionCookie(user);
-
+    // No session until the email code is verified.
     return ok(
       {
         user: publicUser(user),
-        ...(accountType === 'volunteer'
-          ? {
-              volunteerProfile: { status: 'pending' },
-              message: 'Volunteer account created. An admin must approve your profile before organizations can assign you tasks.',
-            }
-          : {}),
         requiresVerification: true,
-        verifyUrl: !emailResult.delivered && devLinksAllowed() ? verifyUrl : undefined,
+        email: user.email,
+        emailSent: emailResult.delivered,
+        emailConfigured: isEmailConfigured(),
+        message: emailResult.delivered
+          ? 'We sent a 6-digit verification code to your email. Enter it to activate your account.'
+          : 'Your account was created, but the verification email could not be sent right now. Use Resend code on the verify screen.',
+        ...(accountType === 'volunteer'
+          ? { volunteerProfile: { status: 'pending' } }
+          : {}),
+        devCode: !emailResult.delivered && devLinksAllowed() ? verificationCode : undefined,
       },
       { status: 201 }
     );

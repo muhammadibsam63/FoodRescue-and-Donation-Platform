@@ -6,5 +6,10 @@ export const metadata = { title: 'Verify Email' };
 
 export default async function VerifyEmailPage({ searchParams }) {
   const sp = await searchParams;
-  return <VerifyEmailPanel token={typeof sp.token === 'string' ? sp.token : ''} />;
+  return (
+    <VerifyEmailPanel
+      token={typeof sp.token === 'string' ? sp.token : ''}
+      initialEmail={typeof sp.email === 'string' ? sp.email : ''}
+    />
+  );
 }

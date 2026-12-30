@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.4.0 — 2026-12-30 (email verification codes)
+- New donor/welfare/volunteer registrations must verify a 6-digit email
+  code (crypto-random, HMAC-hashed at rest, 10-minute expiry, 5-attempt
+  lockout, 60-second resend cooldown, single-use atomic claim) before
+  login; register no longer creates a session, login returns
+  `EMAIL_NOT_VERIFIED` with a verify-screen link, and verifying
+  auto-signs-in. Duplicate unverified registration resumes with a fresh
+  code instead of dead-ending.
+- Legacy/demo/seeded accounts are grandfathered
+  (`emailVerificationRequired` only on new registrations); welfare and
+  volunteer admin-approval flows are preserved on top of email
+  verification.
+- Email sending: Brevo HTTP API (`BREVO_API_KEY`, sender
+  `EMAIL_FROM=FoodBridge <muhammadibsam63@gmail.com>`) with Resend
+  fallback; premium OTP verify screen with resend countdown.
+
 ## 2.3.0 — 2026-12-30 (pickup verification upgrade)
 - Camera QR scanner (native BarcodeDetector, no new dependency) on welfare
   Pickup Verification and volunteer handover, with distinct camera

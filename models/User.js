@@ -22,6 +22,14 @@ const userSchema = new mongoose.Schema(
     suspendedReason: { type: String, default: '', maxlength: 300 },
     suspendedAt: { type: Date, default: null },
     emailVerified: { type: Boolean, default: false },
+    // True only for accounts registered after email-code verification
+    // shipped. Legacy/demo/seeded accounts leave it false and are
+    // grandfathered (login never blocked on email verification).
+    emailVerificationRequired: { type: Boolean, default: false },
+    emailVerifiedAt: { type: Date, default: null },
+    emailVerificationCodeHash: { type: String, select: false },
+    emailVerificationAttempts: { type: Number, default: 0, select: false },
+    emailVerificationLastSentAt: { type: Date, default: null, select: false },
     emailVerificationTokenHash: { type: String, select: false },
     emailVerificationExpires: { type: Date, select: false },
     passwordChangedAt: { type: Date, default: null },

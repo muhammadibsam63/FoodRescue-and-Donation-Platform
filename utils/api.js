@@ -19,6 +19,7 @@ export async function apiFetch(url, { method = 'GET', body, headers, ...rest } =
     err.status = res.status;
     err.fields = data.fields || null;
     err.code = data.code || null;
+    err.data = data;
     throw err;
   }
   return data;

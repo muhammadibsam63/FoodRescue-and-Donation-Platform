@@ -121,6 +121,7 @@ export default function LoginForm({ next = '' }) {
   const toast = useToast();
   const rootRef = useRef(null);
   const [formError, setFormError] = useState('');
+  const [unverifiedEmail, setUnverifiedEmail] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [checking, setChecking] = useState(true);
   const [selectedDemo, setSelectedDemo] = useState('');
@@ -193,6 +194,9 @@ export default function LoginForm({ next = '' }) {
       router.replace(safeNext || data.redirectTo || '/');
     } catch (err) {
       setFormError(err.message);
+      if (err.code === 'EMAIL_NOT_VERIFIED') {
+        setUnverifiedEmail(err.data?.email || values.email);
+      }
     }
   }
 
@@ -221,7 +225,16 @@ export default function LoginForm({ next = '' }) {
             aria-hidden="true"
           />
           <div className="relative space-y-5">
-            <ErrorBanner message={formError} />
+            <ErrorBanner message={formError}>
+              {unverifiedEmail ? (
+                <Link
+                  href={`/verify-email?email=${encodeURIComponent(unverifiedEmail)}`}
+                  className="mt-2 inline-flex min-h-9 items-center rounded-full bg-[#B23A2E] px-4 text-[13px] font-bold text-white transition hover:opacity-90"
+                >
+                  Verify email with code
+                </Link>
+              ) : null}
+            </ErrorBanner>
 
             {roleArea && !formError ? (
               <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm font-medium text-softemerald">

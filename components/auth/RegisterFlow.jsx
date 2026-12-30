@@ -205,7 +205,6 @@ export default function RegisterFlow({ initialType = null }) {
   const [formError, setFormError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [done, setDone] = useState(null);
 
   useAuthEntrance(rootRef);
 
@@ -325,19 +324,17 @@ export default function RegisterFlow({ initialType = null }) {
         method: 'POST',
         body: { ...payload, accountType: type },
       });
-      if (isWelfare) {
-        toast.success('Organization registered', 'Your application is now waiting for admin verification.');
-      } else if (isVolunteer) {
-        toast.success('Volunteer registered', 'Your account is waiting for admin approval.');
-      } else {
-        toast.success('Donor account created', 'Welcome to FoodBridge.');
+      if (data.requiresVerification) {
+        if (data.emailSent) {
+          toast.success('Verification code sent', 'Enter the 6-digit code from your email to activate your account.');
+        } else {
+          toast.error('Code email not sent', 'Your account was created. Use Resend code on the verify screen.');
+        }
+        router.replace(`/verify-email?email=${encodeURIComponent(data.email || payload.email || '')}`);
+        return;
       }
-      if (data.verifyUrl) {
-        setDone({ verifyUrl: data.verifyUrl });
-      } else {
-        router.replace(data.redirectTo || (isWelfare ? '/welfare' : isVolunteer ? '/volunteer' : '/donor'));
-        router.refresh();
-      }
+      router.replace(data.redirectTo || (isWelfare ? '/welfare' : isVolunteer ? '/volunteer' : '/donor'));
+      router.refresh();
     } catch (err) {
       if (err.fields) {
         const entries = Object.entries(err.fields);
@@ -348,52 +345,6 @@ export default function RegisterFlow({ initialType = null }) {
       setFormError(err.message);
       shakeElement(stepRef.current);
     }
-  }
-
-  if (done) {
-    return (
-      <div ref={rootRef}>
-        <AuthCard className="p-6 sm:p-8">
-          <StatusMedallion icon={faEnvelopeCircleCheck} />
-          <h1 className="mt-5 font-display text-[26px] font-extrabold leading-tight text-ink">
-            {isWelfare ? 'Organization registered' : isVolunteer ? 'Volunteer account created' : 'Your donor account is ready'}
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-muted">
-            {isWelfare
-              ? 'Your application is now waiting for admin verification. Email delivery is not configured on this server, so in this development environment you can verify your email directly:'
-              : isVolunteer
-                ? 'Your volunteer account is waiting for admin approval. Email delivery is not configured on this server, so in this development environment you can verify your email directly:'
-                : 'We could not send a verification email because email delivery is not configured on this server. In this development environment you can verify your email directly:'}
-          </p>
-          <div className="mt-4 break-all rounded-2xl border border-line bg-canvas p-3.5">
-            <a href={done.verifyUrl} className="link text-sm">
-              {done.verifyUrl}
-            </a>
-          </div>
-          {isWelfare ? (
-            <div className="mt-4 flex items-start gap-2.5 rounded-2xl border border-[#A9DCC2] bg-[#E8F7EF] px-4 py-3 text-sm text-[#96690F]">
-              <Icon icon={faClock} className="mt-0.5 h-4 w-4 shrink-0" />
-              <p>
-                Verification is <strong>pending</strong>. You can browse now, and request food once an admin
-                approves your organization.{' '}
-                <Link href="/account-status?status=pending" className="font-semibold underline underline-offset-4">
-                  See what happens next
-                </Link>
-              </p>
-            </div>
-          ) : null}
-          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
-            <Button href={isWelfare ? '/welfare' : isVolunteer ? '/volunteer' : '/donor'} className="h-12 flex-1 rounded-2xl">
-              {isWelfare || isVolunteer ? 'Continue to dashboard' : 'Continue to my dashboard'}
-              <Icon icon={faArrowRight} className="h-4 w-4" />
-            </Button>
-            <Button href={done.verifyUrl} variant="outline" className="h-12 flex-1 rounded-2xl">
-              Verify email now
-            </Button>
-          </div>
-        </AuthCard>
-      </div>
-    );
   }
 
   const copy = step === 3 ? STEP_COPY[3][type || 'donor'] : STEP_COPY[step];

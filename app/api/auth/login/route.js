@@ -5,6 +5,7 @@ import { loginSchema } from '@/lib/validation';
 import { ok, fail, readJson, handleError, checkRate, zodFail } from '@/lib/api';
 import { ROLE_HOME } from '@/lib/constants';
 import { logActivity } from '@/lib/activity';
+import { emailVerificationPending } from '@/lib/emailVerification';
 
 export async function POST(req) {
   const limited = checkRate(req, 'login', { limit: 15, windowMs: 10 * 60 * 1000 });
@@ -50,6 +51,13 @@ export async function POST(req) {
       return fail(generic, 401);
     }
 
+    if (emailVerificationPending(user)) {
+      return fail(
+        'Please verify your email first. Enter the 6-digit code we sent to your inbox.',
+        403,
+        { code: 'EMAIL_NOT_VERIFIED', email: user.email }
+      );
+    }
     if (user.status === 'suspended') {
       return fail(
         `This account is suspended.${user.suspendedReason ? ` Reason: ${user.suspendedReason}` : ''} Contact FoodBridge support if you think this is a mistake.`,
