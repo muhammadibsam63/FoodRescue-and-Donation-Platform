@@ -139,7 +139,7 @@ async function main() {
   const badMethod = await welfare.req('POST', `/api/requests/${requestId}/collection-method`, {
     collectionMethod: 'teleport',
   });
-  check('invalid collection method rejected', badMethod.status === 400, `status ${badMethod.status}`);
+  check('invalid collection method rejected', badMethod.status === 422, `status ${badMethod.status}`);
 
   const ready = await donor.req('POST', `/api/requests/${requestId}/ready`, {});
   check('donor marks ready + delivery task created',
