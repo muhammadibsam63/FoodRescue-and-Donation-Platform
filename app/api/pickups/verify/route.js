@@ -21,6 +21,7 @@ import {
   verifyPickupSecret,
 } from '@/lib/pickupSecurity';
 import { formatDateTime } from '@/utils/format';
+import { closeDeliveryTaskForSelfPickup } from '@/lib/delivery';
 
 const SECRET_FIELDS = '+code +token +codeHash +codeCipher +tokenHash +tokenCipher +tokenLookupHash';
 
@@ -192,6 +193,36 @@ export async function POST(req) {
 
     await DonationRequest.updateOne({ _id: verification.request }, { $set: { pickedUpAt: now } });
 
+    // Welfare self-verification means the organization collected the food
+    // itself: close any pre-collection delivery task (unclaimed marketplace
+    // or claimed by a volunteer, who is notified) so it does not linger as
+    // "available" forever. A volunteer verifying their own pickup leaves
+    // the task open to be marked collected/delivered. Closure failure must
+    // not undo the verified pickup; stale available tasks also self-heal
+    // on the next volunteer task load.
+    let deliveryTaskClosure = null;
+    if (!isVolunteer) {
+      try {
+        const result = await closeDeliveryTaskForSelfPickup({
+          requestId: verification.request,
+          actor: auth.user,
+          now,
+          donationTitle: donation.title,
+        });
+        if (result.task) {
+          deliveryTaskClosure = {
+            id: String(result.task._id),
+            status: result.task.status,
+            closureType: result.task.closureType || '',
+            closedAt: result.task.closedAt || null,
+            closed: result.closed,
+          };
+        }
+      } catch (error) {
+        console.error('[delivery] self-pickup task closure on verify failed:', error.message);
+      }
+    }
+
     await notify(verification.donor, {
       type: NOTIFICATION_TYPES.PICKUP_VERIFIED,
       title: 'Pickup verified',
@@ -210,7 +241,7 @@ export async function POST(req) {
       entityType: 'Donation',
       entityId: donation._id,
       description: `${orgName} verified pickup of "${donation.title}" via ${method === 'qr' ? 'QR code' : '6-digit code'}`,
-      meta: { method, requestId: String(verification.request), volunteerId: verification.volunteer ? String(verification.volunteer) : null },
+      meta: { method, requestId: String(verification.request), volunteerId: verification.volunteer ? String(verification.volunteer) : null, deliveryTaskClosed: Boolean(deliveryTaskClosure?.closed), closureType: deliveryTaskClosure?.closureType || '' },
       req,
     });
 
@@ -221,6 +252,7 @@ export async function POST(req) {
       verifiedBy: auth.user.name,
       donation: { _id: String(donation._id), title: donation.title, status: donation.status },
       requestId: String(verification.request),
+      deliveryTask: deliveryTaskClosure,
       message: 'Pickup verified. The donation is now marked as picked up. Record the distribution when it is handed to beneficiaries.',
     });
   } catch (error) {

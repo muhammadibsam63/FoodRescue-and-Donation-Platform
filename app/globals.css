@@ -279,3 +279,141 @@
     -webkit-tap-highlight-color: transparent;
   }
 }
+
+/* ============================================================
+   Volunteer portal — premium DARK theme (charcoal/graphite +
+   emerald/teal glass). Scoped to .fb-vol, which DashboardShell
+   applies only when role==='volunteer'; every other portal keeps
+   the white/green system above. Semantic utility overrides let
+   shared components (cards, tiles, tabs, badges, forms) render
+   dark inside the volunteer portal without forking them.
+   ============================================================ */
+.fb-vol {
+  --vol-bg: #0c1210;
+  --vol-surface: rgba(24, 33, 29, 0.72);
+  --vol-surface-strong: rgba(30, 41, 36, 0.88);
+  --vol-line: rgba(167, 243, 208, 0.14);
+  --vol-text: #f2f7f4;
+  --vol-muted: #a9bab1;
+  --vol-emerald: #34d399;
+  --vol-teal: #2dd4bf;
+  color-scheme: dark;
+  background:
+    radial-gradient(720px 420px at 85% -10%, rgba(45, 212, 191, 0.12), transparent 60%),
+    radial-gradient(820px 520px at -10% 0%, rgba(16, 185, 129, 0.14), transparent 55%),
+    linear-gradient(180deg, #0e1512 0%, #0c1210 45%, #0a0f0d 100%);
+  color: var(--vol-text);
+}
+.fb-vol h1, .fb-vol h2, .fb-vol h3, .fb-vol h4, .fb-vol h5 { color: var(--vol-text); }
+.fb-vol ::selection { background: rgba(45, 212, 191, 0.35); color: #ecfdf5; }
+.fb-vol :focus-visible { outline-color: var(--vol-teal); }
+.fb-vol input, .fb-vol select, .fb-vol textarea { color-scheme: dark; }
+.fb-vol input:not([type='checkbox']):not([type='radio']),
+.fb-vol select, .fb-vol textarea { color: var(--vol-text); }
+.fb-vol input::placeholder, .fb-vol textarea::placeholder { color: rgba(169, 186, 177, 0.65); }
+
+/* Glass surfaces */
+.fb-vol .card {
+  background: linear-gradient(160deg, rgba(34, 47, 41, 0.82), rgba(20, 28, 24, 0.78));
+  border-color: var(--vol-line);
+  box-shadow: 0 18px 44px -22px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.fb-vol .panel { background: var(--vol-surface); border-color: var(--vol-line); }
+.fb-vol .icon-tile {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.32);
+  color: #6ee7b7;
+}
+.fb-vol .eyebrow { color: var(--vol-teal); }
+.fb-vol .gold-rule { background: linear-gradient(90deg, var(--vol-emerald), var(--vol-teal)); }
+.fb-vol .skeleton { background: rgba(255, 255, 255, 0.06); }
+.fb-vol .skeleton::after {
+  background: linear-gradient(90deg, transparent, rgba(45, 212, 191, 0.14), transparent);
+}
+.fb-vol .field-input {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--vol-line);
+  color: var(--vol-text);
+}
+.fb-vol .field-input:hover { border-color: rgba(52, 211, 153, 0.4); }
+.fb-vol .field-input:focus {
+  border-color: var(--vol-emerald);
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.16);
+}
+.fb-vol .field-label { color: var(--vol-text); }
+.fb-vol .field-hint { color: var(--vol-muted); }
+
+/* Semantic utility remap (light tokens -> dark glass) */
+.fb-vol .text-ink, .fb-vol .text-ivory { color: var(--vol-text); }
+.fb-vol .text-muted { color: var(--vol-muted); }
+.fb-vol .text-cream, .fb-vol .text-cream\/80, .fb-vol .text-cream\/85 { color: #d7e4dc; }
+.fb-vol .text-softemerald, .fb-vol .text-emerald, .fb-vol .text-gold, .fb-vol .text-gold-soft { color: #5eead4; }
+.fb-vol .text-danger { color: #fb8a7a; }
+.fb-vol .text-\[\#0B6B47\] { color: #6ee7b7; }
+.fb-vol .text-\[\#96690F\] { color: #fcd34d; }
+.fb-vol .text-\[\#B23A2E\] { color: #fca5a5; }
+.fb-vol .bg-graphite, .fb-vol .bg-graphite\/60 { background-color: var(--vol-surface-strong); }
+.fb-vol .bg-canvas, .fb-vol .bg-canvas\/60 { background-color: rgba(15, 22, 19, 0.66); }
+.fb-vol .bg-soft, .fb-vol .bg-soft\/50, .fb-vol .bg-soft\/60, .fb-vol .bg-soft\/70 { background-color: rgba(255, 255, 255, 0.05); }
+.fb-vol .bg-charcoal, .fb-vol .bg-charcoal\/60 { background-color: rgba(255, 255, 255, 0.07); }
+.fb-vol .bg-mint, .fb-vol .bg-mint\/50, .fb-vol .bg-mint\/60, .fb-vol .bg-mint\/70 { background-color: rgba(16, 185, 129, 0.15); }
+.fb-vol .bg-emerald-50 { background-color: rgba(16, 185, 129, 0.12); }
+.fb-vol .bg-emerald-100 { background-color: rgba(16, 185, 129, 0.2); }
+.fb-vol .bg-\[\#E8F7EF\] { background-color: rgba(52, 211, 153, 0.16); }
+.fb-vol .bg-\[\#FBF3E2\] { background-color: rgba(245, 196, 94, 0.14); }
+.fb-vol .bg-\[\#FBEAE7\] { background-color: rgba(248, 113, 113, 0.14); }
+.fb-vol .border-line, .fb-vol .border-emerald-100 { border-color: var(--vol-line); }
+.fb-vol .border-\[\#EFC4BE\] { border-color: rgba(248, 113, 113, 0.35); }
+.fb-vol .border-\[\#A9DCC2\] { border-color: rgba(52, 211, 153, 0.35); }
+.fb-vol .divide-line > :not([hidden]) ~ :not([hidden]) { border-color: var(--vol-line); }
+.fb-vol .from-soft\/80 {
+  background-image: linear-gradient(90deg, rgba(16, 185, 129, 0.12), rgba(255, 255, 255, 0.03));
+}
+.fb-vol .hover\:bg-canvas:hover, .fb-vol .hover\:bg-soft:hover, .fb-vol .hover\:bg-soft\/60:hover { background-color: rgba(255, 255, 255, 0.07); }
+.fb-vol .hover\:bg-charcoal:hover, .fb-vol .hover\:bg-charcoal\/60:hover { background-color: rgba(255, 255, 255, 0.1); }
+.fb-vol .hover\:bg-mint\/40:hover, .fb-vol .group:hover .group-hover\:bg-mint { background-color: rgba(16, 185, 129, 0.2); }
+.fb-vol .hover\:bg-\[\#FBEAE7\]:hover { background-color: rgba(248, 113, 113, 0.18); }
+.fb-vol .hover\:text-ink:hover, .fb-vol .hover\:text-ivory:hover { color: #ffffff; }
+.fb-vol .hover\:text-gold:hover, .fb-vol .hover\:text-softemerald:hover,
+.fb-vol .group:hover .group-hover\:text-softemerald,
+.fb-vol .group:hover .group-hover\:text-emerald { color: #99f6e4; }
+.fb-vol .hover\:border-gold\/40:hover, .fb-vol .hover\:border-gold\/50:hover,
+.fb-vol .hover\:border-emerald\/30:hover, .fb-vol .hover\:border-emerald\/50:hover { border-color: rgba(52, 211, 153, 0.5); }
+.fb-vol .focus\:bg-charcoal:focus { background-color: rgba(255, 255, 255, 0.08); }
+.fb-vol .scrollbar-thin { scrollbar-color: rgba(52, 211, 153, 0.4) transparent; }
+
+/* Sidebar active state inside the dark portal */
+.fb-vol .dash-nav-link[data-active='true'] {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.24), rgba(45, 212, 191, 0.12));
+  color: #d1fae5;
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.28);
+}
+.fb-vol .dash-nav-link[data-active='true']::before { background: var(--vol-teal); }
+
+/* Leaflet inside the volunteer portal: dark chrome, bigger zoom targets */
+.fb-vol .fb-map { background: #101613; border-color: var(--vol-line); }
+.fb-vol .leaflet-bar { border: 1px solid var(--vol-line); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5); }
+.fb-vol .leaflet-bar a {
+  width: 40px; height: 40px; line-height: 40px;
+  background: rgba(18, 26, 22, 0.94); color: #d1fae5;
+  border-bottom-color: var(--vol-line);
+}
+.fb-vol .leaflet-bar a:hover { background: rgba(16, 185, 129, 0.28); color: #ffffff; }
+.fb-vol .leaflet-popup-content-wrapper, .fb-vol .leaflet-popup-tip {
+  background: #16201b; color: var(--vol-text);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+}
+.fb-vol .leaflet-control-attribution { background: rgba(10, 15, 13, 0.85); color: #8fa398; }
+.fb-vol .leaflet-control-attribution a { color: #5eead4; }
+
+/* Volunteer mobile bottom navigation (rendered only for volunteers) */
+.fb-vol-bottomnav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: linear-gradient(180deg, rgba(22, 31, 27, 0.88), rgba(12, 18, 16, 0.96));
+  border-top: 1px solid var(--vol-line);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 -14px 36px rgba(0, 0, 0, 0.5);
+}

@@ -8,6 +8,7 @@ import { NOTIFICATION_TYPES } from '@/lib/constants';
 import { notify } from '@/lib/notifications';
 import { distributionCreateSchema, distributionSummary, logAudit, shapeDistribution } from '@/lib/volunteer';
 import { transitionUpdate } from '@/lib/lifecycle';
+import { closeDeliveryTaskOnCompletion } from '@/lib/delivery';
 
 export const dynamic = 'force-dynamic';
 
@@ -153,6 +154,19 @@ export async function POST(req) {
       if (upd) {
         completedNow = true;
         await DonationRequest.findOneAndUpdate({ _id: request._id, status: 'approved' }, { $set: { status: 'completed', completedAt: now, distributedCount: summary.totalBeneficiaries } });
+        // Close out the delivery task: confirm a delivered task's handover,
+        // or close a pre-collection task as an organization self-pickup so
+        // it never lingers as "available" after completion.
+        try {
+          await closeDeliveryTaskOnCompletion({
+            requestId: request._id,
+            actor: auth.user,
+            now,
+            donationTitle: donation.title,
+          });
+        } catch (error) {
+          console.error('[delivery] task close-out on distribution completion failed:', error.message);
+        }
       }
     }
 

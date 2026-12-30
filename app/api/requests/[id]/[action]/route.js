@@ -15,7 +15,7 @@ import { serialize } from '@/lib/serialize';
 import { statusHistoryEntry, transitionUpdate } from '@/lib/lifecycle';
 import { pickupSecretFields } from '@/lib/pickupSecurity';
 import VolunteerAssignment from '@/models/VolunteerAssignment';
-import { ensureDeliveryTask } from '@/lib/delivery';
+import { closeDeliveryTaskOnCompletion, ensureDeliveryTask } from '@/lib/delivery';
 
 // If no pending requests remain on a donation that is marked "requested", make it available again.
 async function syncDonationRequestedStatus(donationId, actor = null) {
@@ -337,10 +337,19 @@ async function completeDistribution(req, user, request) {
 
   if (request.status === 'completed') {
     // Recording the full distribution already completes the donation;
-    // completing again is a safe no-op, not an error.
+    // completing again is a safe no-op, not an error. Still close out any
+    // delivery task left open by an earlier completion path.
+    let deliveryTaskStatus = null;
+    try {
+      const result = await closeDeliveryTaskOnCompletion({ requestId: request._id, actor: user, now });
+      deliveryTaskStatus = result.task?.status || null;
+    } catch (error) {
+      console.error('[delivery] task close-out on already-completed failed:', error.message);
+    }
     return ok({
       request: serialize(request),
       alreadyCompleted: true,
+      deliveryTaskStatus,
       message: 'Distribution was already recorded. This donation is complete.',
     });
   }
@@ -387,50 +396,19 @@ async function completeDistribution(req, user, request) {
     return fail('This donation changed before distribution could be recorded. Refresh and try again.', 409);
   }
 
-  // Close out the delivery task: a delivered task's handover is confirmed by
-  // recording distribution; a still-unclaimed marketplace task is cancelled.
+  // Close out the delivery task: a delivered task's handover is confirmed
+  // by recording distribution; a pre-collection task (unclaimed marketplace
+  // or claimed) is closed as an organization self-pickup and any claimed
+  // volunteer is notified.
   let deliveryTaskStatus = null;
   try {
-    const task = await VolunteerAssignment.findOne({ request: request._id, status: { $ne: 'cancelled' } })
-      .select('_id status volunteer')
-      .lean();
-    if (task?.status === 'delivered') {
-      const confirmed = await VolunteerAssignment.findOneAndUpdate(
-        { _id: task._id, status: 'delivered' },
-        {
-          $set: { status: 'completed', handoverConfirmedAt: now, handoverConfirmedBy: user.id },
-          $push: {
-            history: { status: 'completed', at: now, by: user.id, byRole: 'welfare', note: 'Handover confirmed by distribution recording.' },
-          },
-        },
-        { new: true }
-      ).lean();
-      if (confirmed) {
-        deliveryTaskStatus = 'completed';
-        if (confirmed.volunteer) {
-          await notify(confirmed.volunteer, {
-            type: NOTIFICATION_TYPES.DELIVERY_COMPLETED,
-            title: 'Handover confirmed',
-            message: `The organization confirmed handover for "${donation.title}". Thank you for delivering it.`,
-            link: '/volunteer',
-          });
-        }
-      }
-    } else if (task?.status === 'available') {
-      const cancelled = await VolunteerAssignment.findOneAndUpdate(
-        { _id: task._id, status: 'available' },
-        {
-          $set: { status: 'cancelled', cancelledAt: now, cancelledBy: user.id, cancelReason: 'Distribution completed without a volunteer.' },
-          $push: {
-            history: { status: 'cancelled', at: now, by: user.id, byRole: 'welfare', note: 'Distribution completed without a volunteer.' },
-          },
-        },
-        { new: true }
-      ).lean();
-      if (cancelled) deliveryTaskStatus = 'cancelled';
-    } else if (task) {
-      deliveryTaskStatus = task.status;
-    }
+    const result = await closeDeliveryTaskOnCompletion({
+      requestId: request._id,
+      actor: user,
+      now,
+      donationTitle: donation.title,
+    });
+    deliveryTaskStatus = result.task?.status || null;
   } catch (error) {
     console.error('[delivery] task close-out on distribution failed:', error.message);
   }

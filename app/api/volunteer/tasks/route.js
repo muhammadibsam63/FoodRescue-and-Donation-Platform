@@ -1,22 +1,30 @@
+import mongoose from 'mongoose';
 import { connectDB } from '@/lib/mongodb';
 import VolunteerAssignment from '@/models/VolunteerAssignment';
 import VolunteerProfile from '@/models/VolunteerProfile';
 import Donation from '@/models/Donation';
 import PickupVerification from '@/models/PickupVerification';
+import WelfareOrganization from '@/models/WelfareOrganization';
 import { requireUser, ok, fail, readJson, handleError, checkRate, zodFail } from '@/lib/api';
 import { NOTIFICATION_TYPES } from '@/lib/constants';
 import { notify, notifyAdmins } from '@/lib/notifications';
-import { notifyVolunteersOfTask, rebindPickupToVolunteer } from '@/lib/delivery';
+import { healStaleAvailableTasks, notifyVolunteersOfTask, rebindPickupToVolunteer } from '@/lib/delivery';
 import {
   ASSIGNMENT_LABELS,
   ASSIGNMENT_STAGE_FIELD,
   ASSIGNMENT_TRANSITIONS,
   LIVE_ASSIGNMENT_STATUSES,
+  TASK_FILTER_STATUSES,
+  TASK_SORTS,
   computeRewards,
+  escapeRegExp,
   loadAssignmentContexts,
   logAudit,
+  parseVolunteerTaskQuery,
   shapeAssignment,
+  startOfDayKarachi,
   taskUpdateSchema,
+  volunteerMetricsFromCounts,
 } from '@/lib/volunteer';
 
 export const dynamic = 'force-dynamic';
@@ -49,6 +57,14 @@ async function notifyParties(task, payload) {
 // (area centre only) and exclude tasks this volunteer rejected/released or
 // whose pickup deadline has passed. Rewards ride along so the dashboard
 // needs one call (see also GET /api/volunteer/rewards).
+//
+// Also returns real dashboard metrics, recently closed marketplace tasks
+// (organization collected directly, privacy-safe) for history/overview, and
+// supports ?q=&filter=&sort=&page=&limit= over the volunteer's own tasks
+// (legacy ?status= still works and takes precedence over filter). Stale
+// "available" tasks whose donation already ended are self-healed (closed)
+// before anything is read, so they surface in closedMarketplaceTasks on the
+// same load instead of staying invisible forever.
 export async function GET(req) {
   const auth = await requireUser(['volunteer']);
   if (auth.response) return auth.response;
@@ -56,27 +72,89 @@ export async function GET(req) {
   try {
     await connectDB();
     const { searchParams } = new URL(req.url);
-    const status = searchParams.get('status');
+    const { q, filter, sort, page, limit, status } = parseVolunteerTaskQuery(searchParams);
+    const now = new Date();
+
+    try {
+      await healStaleAvailableTasks({ now });
+    } catch (error) {
+      console.error('[delivery] stale task self-heal failed:', error.message);
+    }
 
     const profile = await VolunteerProfile.findOne({ user: auth.user.id }).lean();
+    const approved = profile?.status === 'approved';
+    const volunteerObjectId = new mongoose.Types.ObjectId(auth.user.id);
+
     const query = { volunteer: auth.user.id };
     if (status === 'active') query.status = { $in: LIVE_ASSIGNMENT_STATUSES };
     else if (status && OWN_STATUSES.includes(status)) query.status = status;
+    else if (TASK_FILTER_STATUSES[filter]) query.status = { $in: TASK_FILTER_STATUSES[filter] };
+    if (!status && filter === 'closed') query.closureType = { $in: ['organization_self_pickup', 'donation_closed'] };
 
-    const now = new Date();
-    const [assignments, available] = await Promise.all([
-      VolunteerAssignment.find(query).sort({ createdAt: -1 }).limit(100).lean(),
-      profile?.status === 'approved'
-        ? VolunteerAssignment.find({
-            status: 'available',
-            rejectedBy: { $ne: auth.user.id },
-            $or: [{ deadline: null }, { deadline: { $gt: now } }],
-          })
-            .sort({ deadline: 1, createdAt: -1 })
-            .limit(100)
-            .lean()
-        : [],
-    ]);
+    if (q) {
+      const regex = new RegExp(escapeRegExp(q), 'i');
+      const [donationHits, orgHits] = await Promise.all([
+        Donation.find({ $or: [{ title: regex }, { pickupArea: regex }, { category: regex }] })
+          .select('_id')
+          .limit(200)
+          .lean(),
+        WelfareOrganization.find({ $or: [{ orgName: regex }, { area: regex }] })
+          .select('user')
+          .limit(200)
+          .lean(),
+      ]);
+      query.$or = [
+        { donation: { $in: donationHits.map((d) => d._id) } },
+        { organization: { $in: orgHits.map((o) => o.user) } },
+      ];
+    }
+
+    const availableMatch = {
+      status: 'available',
+      rejectedBy: { $ne: volunteerObjectId },
+      $or: [{ deadline: null }, { deadline: { $gt: now } }],
+    };
+
+    const [assignments, filteredTotal, available, closedMarketplace, ownCounts, todayCompleted, availableCountRows] =
+      await Promise.all([
+        VolunteerAssignment.find(query)
+          .sort(TASK_SORTS[sort])
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        VolunteerAssignment.countDocuments(query),
+        approved
+          ? VolunteerAssignment.find(availableMatch).sort({ deadline: 1, createdAt: -1 }).limit(100).lean()
+          : [],
+        VolunteerAssignment.find({ status: 'cancelled', closureType: 'organization_self_pickup' })
+          .sort({ closedAt: -1, updatedAt: -1 })
+          .limit(20)
+          .lean(),
+        VolunteerAssignment.aggregate([
+          { $match: { volunteer: volunteerObjectId } },
+          { $group: { _id: { status: '$status', closureType: '$closureType' }, n: { $sum: 1 } } },
+        ]),
+        VolunteerAssignment.countDocuments({
+          volunteer: auth.user.id,
+          status: { $in: ['delivered', 'completed'] },
+          deliveredAt: { $gte: startOfDayKarachi(now) },
+        }),
+        approved
+          ? VolunteerAssignment.aggregate([
+              { $match: availableMatch },
+              {
+                $lookup: {
+                  from: Donation.collection.name,
+                  localField: 'donation',
+                  foreignField: '_id',
+                  as: 'donationDoc',
+                },
+              },
+              { $match: { 'donationDoc.status': { $in: ['ready_for_pickup', 'accepted'] } } },
+              { $count: 'n' },
+            ])
+          : [],
+      ]);
 
     // Only offer tasks whose donation is still waiting for pickup.
     let availableTasks = [];
@@ -91,9 +169,23 @@ export async function GET(req) {
       availableTasks = available.filter((a) => liveDonationIds.has(String(a.donation)));
     }
 
-    const [contexts, availableContexts, rewards] = await Promise.all([
+    const statusCounts = {};
+    let closureCancelled = 0;
+    for (const row of ownCounts) {
+      statusCounts[row._id.status] = (statusCounts[row._id.status] || 0) + row.n;
+      if (row._id.status === 'cancelled' && row._id.closureType) closureCancelled += row.n;
+    }
+    const metrics = volunteerMetricsFromCounts({
+      available: availableCountRows[0]?.n || 0,
+      statusCounts,
+      closureCancelled,
+      todayCompleted,
+    });
+
+    const [contexts, availableContexts, closedContexts, rewards] = await Promise.all([
       loadAssignmentContexts(assignments),
       loadAssignmentContexts(availableTasks),
+      loadAssignmentContexts(closedMarketplace),
       computeRewards(auth.user.id),
     ]);
 
@@ -108,6 +200,32 @@ export async function GET(req) {
       availableTasks: availableTasks.map((a) =>
         shapeAssignment(a, { ...availableContexts.get(String(a._id)), revealContacts: false })
       ),
+      // Privacy-safe: no contacts, instructions, or party names — just the
+      // donation/area/organization outcome a volunteer history needs.
+      closedMarketplaceTasks: closedMarketplace.map((a) => {
+        const shaped = shapeAssignment(a, {
+          ...closedContexts.get(String(a._id)),
+          revealContacts: false,
+        });
+        return {
+          ...shaped,
+          pickupInstructions: '',
+          deliveryInstructions: '',
+          issueReports: [],
+          donor: { id: shaped.donor.id, name: '', phone: '' },
+          volunteer: { ...shaped.volunteer, name: '', phone: '' },
+          organization: { ...shaped.organization, contactPerson: '', phone: '', address: '' },
+          pickupContact: { name: '', phone: '' },
+        };
+      }),
+      metrics,
+      pagination: {
+        page,
+        limit,
+        total: filteredTotal,
+        totalPages: Math.max(1, Math.ceil(filteredTotal / limit)),
+        hasMore: page * limit < filteredTotal,
+      },
       rewards,
     });
   } catch (error) {

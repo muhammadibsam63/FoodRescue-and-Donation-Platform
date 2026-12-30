@@ -3,9 +3,11 @@
 import { useEffect, useState } from 'react';
 import {
   faBuilding,
+  faExpand,
   faLocationCrosshairs,
   faLocationDot,
   faRoute,
+  faUser,
 } from '@fortawesome/free-solid-svg-icons';
 import LocationMap from './LocationMap';
 import { routeEndpoints, formatDistance } from '@/lib/geo';
@@ -27,7 +29,11 @@ function usableCoords(coords) {
 }
 
 function directionsUrl(coords) {
-  return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}&travelmode=driving`;
+}
+
+function fullRouteUrl(from, to) {
+  return `https://www.google.com/maps/dir/?api=1&origin=${from.lat},${from.lng}&destination=${to.lat},${to.lng}&travelmode=driving`;
 }
 
 function formatDuration(minutes) {
@@ -58,12 +64,16 @@ export default function PickupRouteMap({
   const [ownLocation, setOwnLocation] = useState(null);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState('');
+  const [fitKey, setFitKey] = useState(0);
+  // Pickup and drop-off at (practically) the same spot get one combined
+  // marker instead of two overlapping pins.
+  const sameSpot = Boolean(route && route.distanceKm < 0.05);
 
   const fromKey = from ? `${from.lat},${from.lng}` : '';
   const toKey = to ? `${to.lat},${to.lng}` : '';
 
   useEffect(() => {
-    if (!fromKey || !toKey) {
+    if (!fromKey || !toKey || sameSpot) {
       setRoad(false);
       return undefined;
     }
@@ -96,7 +106,7 @@ export default function PickupRouteMap({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [fromKey, toKey]);
+  }, [fromKey, toKey, sameSpot]);
 
   function useMyLocation() {
     setLocationError('');
@@ -114,8 +124,10 @@ export default function PickupRouteMap({
         setLocating(false);
         setLocationError(
           err.code === err.PERMISSION_DENIED
-            ? 'Location permission was denied, so your position is not shown. You can allow location in your browser settings, or use the directions buttons.'
-            : 'Your location could not be found right now. Use the directions buttons instead.'
+            ? 'Location permission was denied, so your position is not shown on the map. Nothing was saved. You can allow location in your browser settings and try again, or use the Google Maps directions buttons instead.'
+            : err.code === err.TIMEOUT
+              ? 'Finding your location timed out. Try again outdoors, or use the Google Maps directions buttons instead.'
+              : 'Your location could not be found right now. Use the Google Maps directions buttons instead.'
         );
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
@@ -139,7 +151,7 @@ export default function PickupRouteMap({
                 href={directionsUrl(pickup)}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                className="inline-flex min-h-12 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
               >
                 <Icon icon={faLocationDot} className="h-4 w-4 text-emerald" />
                 Directions to pickup
@@ -150,7 +162,7 @@ export default function PickupRouteMap({
                 href={directionsUrl(destination)}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                className="inline-flex min-h-12 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
               >
                 <Icon icon={faBuilding} className="h-4 w-4 text-emerald" />
                 Directions to drop-off
@@ -162,15 +174,49 @@ export default function PickupRouteMap({
     );
   }
 
-  const markers = [
-    { ...route.from, label: pickupLabel, type: 'pickup' },
-    { ...route.to, label: destinationLabel, type: 'destination' },
-    ...(ownLocation ? [{ ...ownLocation, label: 'Your location', type: 'volunteer' }] : []),
-  ];
+  const markers = sameSpot
+    ? [
+        {
+          ...route.from,
+          label: `Pickup and drop-off are at the same location. ${pickupLabel}. ${destinationLabel}.`,
+          type: 'pickup',
+        },
+        ...(ownLocation ? [{ ...ownLocation, label: 'Your location', type: 'volunteer' }] : []),
+      ]
+    : [
+        { ...route.from, label: pickupLabel, type: 'pickup' },
+        { ...route.to, label: destinationLabel, type: 'destination' },
+        ...(ownLocation ? [{ ...ownLocation, label: 'Your location', type: 'volunteer' }] : []),
+      ];
+
+  const legend = sameSpot
+    ? [
+        { icon: faLocationDot, label: 'Pickup + drop-off (same place)', className: 'bg-[#B7791F] text-white' },
+        ...(ownLocation ? [{ icon: faUser, label: 'You', className: 'bg-[#12865A] text-white' }] : []),
+      ]
+    : [
+        { icon: faLocationDot, label: 'Pickup', className: 'bg-[#B7791F] text-white' },
+        { icon: faBuilding, label: 'Drop-off', className: 'bg-[#EFF6F1] text-[#075C42]' },
+        ...(ownLocation ? [{ icon: faUser, label: 'You', className: 'bg-[#12865A] text-white' }] : []),
+      ];
 
   return (
     <div className={className}>
+      <ul className="mb-2.5 flex flex-wrap gap-2" aria-label="Map legend">
+        {legend.map((item) => (
+          <li
+            key={item.label}
+            className="inline-flex min-h-9 items-center gap-2 rounded-full border border-line bg-canvas px-3 py-1 text-xs font-bold text-ink"
+          >
+            <span className={`flex h-6 w-6 items-center justify-center rounded-full ${item.className}`} aria-hidden="true">
+              <Icon icon={item.icon} className="h-3 w-3" />
+            </span>
+            {item.label}
+          </li>
+        ))}
+      </ul>
       <LocationMap
+        key={fitKey}
         markers={markers}
         route={{
           from: route.from,
@@ -187,20 +233,39 @@ export default function PickupRouteMap({
 
       <p className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-muted" role="status" aria-live="polite">
         <Icon icon={faRoute} className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald" />
-        {road === null
-          ? 'Finding the road route… showing a straight-line guide meanwhile.'
-          : road
-            ? `Road route estimate: ${road.distanceKm.toFixed(1)} km · ${formatDuration(road.durationMin)} by road. This is an estimate and does not include live traffic.`
-            : `Road route is unavailable right now. Straight-line guide only (about ${formatDistance(route.distanceKm).replace(' away', '')}); use the directions buttons for road directions.`}
+        {sameSpot
+          ? 'Pickup and drop-off are at the same location, so no road route is needed between them.'
+          : road === null
+            ? 'Finding the road route… showing a straight-line guide meanwhile. No ETA yet.'
+            : road
+              ? `Road route estimate: ${road.distanceKm.toFixed(1)} km · ${formatDuration(road.durationMin)} by road. This is a planning estimate, not a live ETA — it does not include live traffic.`
+              : `Road route is unavailable right now, so there is no road ETA. Straight-line guide only (about ${formatDistance(route.distanceKm).replace(' away', '')}); use the Google Maps buttons for road directions.`}
       </p>
+
+      {showMyLocation ? (
+        <p className="mt-2 text-xs leading-relaxed text-muted">
+          Location is optional: if you tap “Use my location”, your browser will ask for permission and your
+          position is shown only on this map. It is not saved or sent anywhere.
+        </p>
+      ) : null}
 
       {showNavigation || showMyLocation ? (
         <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-12 px-4"
+            onClick={() => setFitKey((k) => k + 1)}
+            aria-label={ownLocation ? 'Fit pickup, drop-off and my location on the map' : 'Fit the whole route on the map'}
+          >
+            <Icon icon={faExpand} className="h-4 w-4" />
+            {ownLocation ? 'Fit route + me' : 'Fit route'}
+          </Button>
           {showMyLocation ? (
             <Button
               variant="outline"
               size="sm"
-              className="min-h-11 px-4"
+              className="min-h-12 px-4"
               loading={locating}
               disabled={locating}
               onClick={useMyLocation}
@@ -215,7 +280,7 @@ export default function PickupRouteMap({
                 href={directionsUrl(route.from)}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                className="inline-flex min-h-12 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
               >
                 <Icon icon={faLocationDot} className="h-4 w-4 text-emerald" />
                 Directions to pickup
@@ -224,11 +289,22 @@ export default function PickupRouteMap({
                 href={directionsUrl(route.to)}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                className="inline-flex min-h-12 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
               >
                 <Icon icon={faBuilding} className="h-4 w-4 text-emerald" />
                 Directions to drop-off
               </a>
+              {!sameSpot ? (
+                <a
+                  href={fullRouteUrl(route.from, route.to)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-12 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                >
+                  <Icon icon={faRoute} className="h-4 w-4 text-emerald" />
+                  Full route in Google Maps
+                </a>
+              ) : null}
             </>
           ) : null}
         </div>

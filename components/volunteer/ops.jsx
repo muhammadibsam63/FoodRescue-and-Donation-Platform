@@ -21,6 +21,7 @@ import {
   faFlag,
   faKey,
   faLocationDot,
+  faLock,
   faMap,
   faPhone,
   faRoute,
@@ -138,6 +139,129 @@ export function isLiveTask(task) {
   return LIVE_STATUSES.includes(task?.status);
 }
 
+export const CLOSED_BY_ORG_LABEL = 'Organization collected directly';
+
+// A marketplace task the organization closed by collecting the food itself
+// (backend: closedMarketplaceTasks[] / closureType). Not a volunteer
+// failure and never actionable.
+export function isClosedByOrg(task) {
+  // closureType 'donation_closed' (donation cancelled/expired) is a
+  // different closure and must never be labelled as an org self-pickup.
+  if (task?.closureType) return task.closureType === 'organization_self_pickup';
+  return Boolean(task?.closedByOrg);
+}
+
+export function isDonationClosed(task) {
+  return task?.closureType === 'donation_closed';
+}
+
+// Volunteer task categories used by the tasks tabs / history filters.
+// `delivered` (handed over, awaiting organization confirmation) is also
+// the pending-confirmation set; `collected` means the food is in hand.
+export const COLLECTED_STATUSES = ['collected', 'delivering', 'arrived_dropoff'];
+
+export function taskInCategory(task, category) {
+  if (!task) return false;
+  switch (category) {
+    case 'available':
+      return task.status === 'available';
+    case 'active':
+      return isLiveTask(task);
+    case 'collected':
+      return COLLECTED_STATUSES.includes(task.status);
+    case 'delivered':
+      return ['delivered', 'completed'].includes(task.status);
+    case 'pending':
+      return task.status === 'delivered';
+    case 'completed':
+      return task.status === 'completed';
+    case 'cancelled':
+      return isClosedByOrg(task) || ['cancelled', 'declined'].includes(task.status);
+    case 'closed_org':
+      return isClosedByOrg(task);
+    case 'all':
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Best timestamp for ordering / "recent activity": the moment the task last
+// changed state, falling back to assignment/creation time.
+export function taskSortTime(task) {
+  const value =
+    task?.closedAt ||
+    task?.handoverConfirmedAt ||
+    task?.deliveredAt ||
+    task?.cancelledAt ||
+    task?.updatedAt ||
+    task?.assignedAt ||
+    task?.createdAt;
+  const time = value ? new Date(value).getTime() : NaN;
+  return Number.isFinite(time) ? time : 0;
+}
+
+export function sortTasksByDeadline(tasks) {
+  return [...tasks].sort((a, b) => {
+    const da = a.deadline ? new Date(a.deadline).getTime() : Infinity;
+    const db = b.deadline ? new Date(b.deadline).getTime() : Infinity;
+    if (da !== db) return da - db;
+    return taskSortTime(b) - taskSortTime(a);
+  });
+}
+
+function isToday(value) {
+  if (!value) return false;
+  const d = new Date(value);
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  );
+}
+
+// Overview metrics: prefer the backend `metrics` object when present and
+// fall back to honest counts derived from the task lists (never invented).
+// successRate may arrive as a percent (85) or a fraction (0.85); null when
+// there is nothing to rate yet so the UI can show a dash instead of 0%.
+export function volunteerMetrics(data, tasks = [], available = []) {
+  const m = data?.metrics && typeof data.metrics === 'object' ? data.metrics : {};
+  const count = (category) => tasks.filter((t) => taskInCategory(t, category)).length;
+  const completed = count('completed');
+  // Mirrors the backend: closures (org self-pickup / donation closed) do
+  // not hurt the success rate; delivered counts delivered + completed.
+  const closedOwn = tasks.filter(
+    (t) => !t.closureType && ['cancelled', 'declined'].includes(t.status)
+  ).length;
+  const deliveredTotal = count('delivered');
+  const fallbackRate =
+    deliveredTotal + closedOwn > 0 ? Math.round((deliveredTotal / (deliveredTotal + closedOwn)) * 100) : null;
+  let successRate = fallbackRate;
+  if (m.successRate != null && Number.isFinite(Number(m.successRate))) {
+    const raw = Number(m.successRate);
+    successRate = Math.round(raw > 0 && raw <= 1 ? raw * 100 : raw);
+  }
+  const pickMetric = (key, fallback) =>
+    m[key] != null && Number.isFinite(Number(m[key])) ? Number(m[key]) : fallback;
+  return {
+    available: pickMetric('available', available.length),
+    active: pickMetric('active', count('active')),
+    completed: pickMetric('completed', completed),
+    delivered: pickMetric('delivered', count('delivered')),
+    pendingConfirmations: pickMetric('pendingConfirmations', count('pending')),
+    collected: pickMetric('collected', count('collected')),
+    todayCompleted: pickMetric(
+      'todayCompleted',
+      tasks.filter(
+        (t) =>
+          ['delivered', 'completed'].includes(t.status) &&
+          (isToday(t.handoverConfirmedAt) || isToday(t.deliveredAt) || isToday(t.updatedAt))
+      ).length
+    ),
+    successRate,
+    totalMine: pickMetric('totalMine', tasks.length),
+  };
+}
+
 export function assignmentMeta(status) {
   return (
     ASSIGNMENT_META[status] || {
@@ -170,7 +294,7 @@ export function issueTypeLabel(type) {
   return { pickup: 'Pickup issue', delivery: 'Delivery issue', other: 'Other issue' }[type] || 'Issue';
 }
 
-export function normalizeTask(raw = {}) {
+export function normalizeTask(raw = {}, options = {}) {
   const assignment = raw.assignment || raw;
   const donation = raw.donation || assignment.donation || {};
   const request = raw.request || assignment.request || {};
@@ -202,14 +326,25 @@ export function normalizeTask(raw = {}) {
     pickupArea: pick(donation, 'pickupArea', 'area') || pick(assignment, 'pickupArea', 'area') || 'Karachi',
     dropAddress:
       pick(org, 'address') || pick(assignment, 'dropAddress', 'deliveryAddress', 'dropoffAddress') || null,
-    dropArea: pick(org, 'area') || pick(assignment, 'dropArea', 'deliveryArea') || null,
+    dropArea:
+      pick(org, 'area') || pick(assignment, 'dropArea', 'dropoffArea', 'deliveryArea') || pick(raw, 'dropoffArea') || null,
     orgName: pick(org, 'orgName', 'name') || pick(assignment, 'organizationName', 'orgName') || 'Welfare organization',
     orgContactPerson: pick(org, 'contactPerson', 'contactName') || null,
     donorName: pick(donor, 'name') || pick(donation, 'donorName') || pick(assignment, 'donorName') || 'FoodBridge donor',
     contactName:
-      pick(request, 'pickupContactName') || pick(donor, 'name') || pick(assignment, 'contactName') || null,
+      pick(request, 'pickupContactName') ||
+      pick(assignment, 'pickupContact.name') ||
+      pick(raw, 'pickupContact.name') ||
+      pick(donor, 'name') ||
+      pick(assignment, 'contactName') ||
+      null,
     contactPhone:
-      pick(request, 'pickupContactPhone') || pick(donor, 'phone') || pick(assignment, 'contactPhone', 'donorPhone') || null,
+      pick(request, 'pickupContactPhone') ||
+      pick(assignment, 'pickupContact.phone') ||
+      pick(raw, 'pickupContact.phone') ||
+      pick(donor, 'phone') ||
+      pick(assignment, 'contactPhone', 'donorPhone') ||
+      null,
     orgPhone: pick(org, 'phone') || pick(assignment, 'organizationPhone', 'orgPhone') || null,
     volunteerName: pick(volunteer, 'name') || pick(assignment, 'volunteerName') || null,
     volunteerPhone: pick(volunteer, 'phone') || pick(assignment, 'volunteerPhone') || null,
@@ -234,6 +369,20 @@ export function normalizeTask(raw = {}) {
       pick(assignment, 'notes', 'instructions') ||
       pick(request, 'collectionNotes') ||
       null,
+    closureType: pick(assignment, 'closureType') || pick(raw, 'closureType') || null,
+    closedByOrg: Boolean(
+      (pick(assignment, 'closureType') || pick(raw, 'closureType')) === 'organization_self_pickup' ||
+        (options.closedByOrg &&
+          (pick(assignment, 'closureType') || pick(raw, 'closureType')) !== 'donation_closed')
+    ),
+    cancelReason: pick(assignment, 'cancelReason') || pick(raw, 'cancelReason') || null,
+    deliveredAt: pick(assignment, 'deliveredAt') || pick(raw, 'deliveredAt') || null,
+    cancelledAt: pick(assignment, 'cancelledAt') || pick(raw, 'cancelledAt') || null,
+    closedAt:
+      pick(assignment, 'closedAt', 'cancelledAt', 'handoverConfirmedAt', 'completedAt') ||
+      pick(raw, 'closedAt', 'cancelledAt', 'handoverConfirmedAt', 'completedAt') ||
+      null,
+    createdAt: pick(assignment, 'createdAt') || pick(raw, 'createdAt') || null,
     assignedAt: pick(assignment, 'assignedAt', 'createdAt') || pick(raw, 'createdAt'),
     updatedAt: pick(assignment, 'updatedAt', 'deliveredAt', 'completedAt'),
   };
@@ -266,9 +415,15 @@ export function taskSteps(status) {
   }));
 }
 
-export function OpsBadge({ status, label, className }) {
+export function OpsBadge({ status, label, className, closedByOrg = false, closureType = null }) {
   const meta = assignmentMeta(status);
-  const text = ASSIGNMENT_META[status] ? meta.label : label || meta.label;
+  const text = closedByOrg
+    ? CLOSED_BY_ORG_LABEL
+    : closureType === 'donation_closed'
+      ? 'Donation closed'
+      : ASSIGNMENT_META[status]
+        ? meta.label
+        : label || meta.label;
   return (
     <Badge tone={meta.tone} className={cn('capitalize', className)}>
       {text}
@@ -339,6 +494,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
   const advancing = busyId === task.id || busyAction === 'claim';
   const anyBusy = Boolean(busyId) || Boolean(localBusy) || verifying;
   const live = isLiveTask(task);
+  const closedByOrg = isClosedByOrg(task);
   const canRelease = PRE_COLLECTED_STATUSES.includes(task.status);
   const canReport = live || task.status === 'delivered';
   const hasCoords = Boolean(task.pickupCoords || task.dropoffCoords);
@@ -421,14 +577,20 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
               <h3 className="font-display text-[18px] font-bold text-ink">{task.title}</h3>
               <p className="mt-0.5 text-xs text-muted">
                 {task.quantity != null ? `${formatQuantity(task.quantity, unitLabel(task.unit))} · ` : ''}
-                {task.status === 'available'
-                  ? 'Open delivery — accept it to see the exact pickup address'
-                  : task.assignedAt
-                    ? `Assigned ${relativeTime(task.assignedAt)}`
-                    : 'Volunteer pickup task'}
+                {closedByOrg
+                  ? `Closed ${taskSortTime(task) ? relativeTime(new Date(taskSortTime(task)).toISOString()) : ''}`.trim()
+                  : task.status === 'available'
+                    ? 'Open delivery — accept it to see the exact pickup address'
+                    : task.status === 'completed' && task.handoverConfirmedAt
+                      ? `Completed ${relativeTime(task.handoverConfirmedAt)}`
+                      : task.status === 'delivered' && task.deliveredAt
+                        ? `Delivered ${relativeTime(task.deliveredAt)}`
+                        : task.assignedAt
+                          ? `Assigned ${relativeTime(task.assignedAt)}`
+                          : 'Volunteer pickup task'}
               </p>
             </div>
-            <OpsBadge status={task.status} label={task.statusLabel} />
+            <OpsBadge status={task.status} label={task.statusLabel} closedByOrg={closedByOrg} closureType={task.closureType} />
           </div>
 
           {(task.deadline || estimate) && showAction ? (
@@ -519,6 +681,32 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
             </div>
           ) : null}
 
+          {closedByOrg ? (
+            <p className="mt-3 flex items-start gap-2 rounded-2xl border border-emerald-100 bg-mint/60 px-4 py-3 text-[13px] leading-relaxed text-muted" role="status">
+              <Icon icon={faBuilding} className="mt-0.5 h-4 w-4 shrink-0 text-emerald" />
+              <span>
+                <strong className="font-bold text-ink">{CLOSED_BY_ORG_LABEL}.</strong> The organization picked this
+                food up itself, so this delivery was closed and no volunteer trip was needed.
+                {task.cancelReason ? ` ${task.cancelReason}` : ''}
+              </span>
+            </p>
+          ) : null}
+          {isDonationClosed(task) ? (
+            <p className="mt-3 flex items-start gap-2 rounded-2xl border border-line bg-canvas px-4 py-3 text-[13px] leading-relaxed text-muted" role="status">
+              <Icon icon={faCircleCheck} className="mt-0.5 h-4 w-4 shrink-0 text-emerald" />
+              <span>
+                <strong className="font-bold text-ink">Donation closed — task closed.</strong> This donation
+                is no longer available for pickup, so the task was closed. No action is needed from you.
+              </span>
+            </p>
+          ) : null}
+          {task.status === 'available' ? (
+            <p className="mt-3 flex items-start gap-2 rounded-2xl border border-line bg-canvas px-4 py-3 text-[13px] leading-relaxed text-muted" role="status">
+              <Icon icon={faLock} className="mt-0.5 h-4 w-4 shrink-0 text-emerald" />
+              Privacy: only the pickup area is shown before you accept. The exact address and phone number
+              are shared with you after you accept this delivery.
+            </p>
+          ) : null}
           {task.status === 'delivered' ? (
             <p className="mt-3 flex items-start gap-2 rounded-2xl border border-emerald-100 bg-mint/60 px-4 py-3 text-[13px] leading-relaxed text-softemerald" role="status">
               <Icon icon={faClock} className="mt-0.5 h-4 w-4 shrink-0" />
@@ -532,13 +720,13 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
             </p>
           ) : null}
 
-          {showAction && hasCoords ? (
+          {showAction && hasCoords && !closedByOrg && !isDonationClosed(task) ? (
             <div className="mt-4">
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  className="min-h-11 px-4"
+                  className="min-h-12 px-4"
                   aria-expanded={mapOpen}
                   onClick={() => setMapOpen((v) => !v)}
                 >
@@ -550,7 +738,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                     href={directionsUrl(task.pickupCoords)}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                    className="inline-flex min-h-12 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
                   >
                     <Icon icon={faLocationDot} className="h-4 w-4 text-emerald" />
                     Directions to pickup
@@ -561,7 +749,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                     href={directionsUrl(task.dropoffCoords)}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                    className="inline-flex min-h-12 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
                   >
                     <Icon icon={faBuilding} className="h-4 w-4 text-emerald" />
                     Directions to drop-off
@@ -601,9 +789,9 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                   autoComplete="one-time-code"
                   placeholder="6-digit code"
                   disabled={verifying}
-                  className="num min-h-11 flex-1 rounded-xl border border-line bg-graphite px-4 text-base font-bold tracking-[0.3em] text-ink outline-none transition placeholder:font-medium placeholder:tracking-normal placeholder:text-muted/70 focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
+                  className="num min-h-12 flex-1 rounded-xl border border-line bg-graphite px-4 text-base font-bold tracking-[0.3em] text-ink outline-none transition placeholder:font-medium placeholder:tracking-normal placeholder:text-muted/70 focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
                 />
-                <Button type="submit" size="sm" className="min-h-11 px-5" loading={verifying} disabled={verifying || code.trim().length === 0}>
+                <Button type="submit" size="sm" className="min-h-12 px-5" loading={verifying} disabled={verifying || code.trim().length === 0}>
                   {verifying ? 'Verifying…' : 'Verify code'}
                 </Button>
               </div>
@@ -622,8 +810,10 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
               />
               {meta.next
                 ? 'Update the status at each step so the organization can follow your progress.'
-                : task.status === 'cancelled' || task.status === 'declined'
-                  ? 'This task is closed.'
+                : closedByOrg
+                  ? 'Closed by the organization — no action needed from you.'
+                  : task.status === 'cancelled' || task.status === 'declined'
+                    ? 'This task is closed.'
                   : task.status === 'delivered'
                     ? 'Waiting for the organization to confirm handover.'
                     : 'Delivery completed. Thank you for helping.'}
@@ -631,7 +821,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
             {meta.next && (onAdvance || task.status === 'available') ? (
               <Button
                 size="sm"
-                className="h-auto min-h-11 whitespace-normal px-5 py-2 text-center leading-snug"
+                className="h-auto min-h-12 whitespace-normal px-5 py-2 text-center leading-snug"
                 loading={advancing}
                 disabled={anyBusy}
                 aria-busy={advancing}
@@ -649,7 +839,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                 <Button
                   variant="dangerSoft"
                   size="sm"
-                  className="min-h-11 px-4"
+                  className="min-h-12 px-4"
                   loading={busyAction === 'reject'}
                   disabled={anyBusy}
                   onClick={() => act('reject')}
@@ -661,7 +851,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                 <Button
                   variant="outline"
                   size="sm"
-                  className="min-h-11 px-4"
+                  className="min-h-12 px-4"
                   disabled={anyBusy}
                   onClick={() => setConfirmRelease(true)}
                 >
@@ -672,7 +862,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                 <Button
                   variant="outline"
                   size="sm"
-                  className="min-h-11 px-4"
+                  className="min-h-12 px-4"
                   disabled={anyBusy}
                   aria-expanded={issueOpen}
                   onClick={() => setIssueOpen(true)}
@@ -693,7 +883,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                 <Button
                   variant="dangerSoft"
                   size="sm"
-                  className="min-h-11 px-4"
+                  className="min-h-12 px-4"
                   loading={busyAction === 'release'}
                   disabled={anyBusy}
                   onClick={async () => {
@@ -706,7 +896,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                 <Button
                   variant="outline"
                   size="sm"
-                  className="min-h-11 px-4"
+                  className="min-h-12 px-4"
                   disabled={anyBusy}
                   onClick={() => setConfirmRelease(false)}
                 >
@@ -743,7 +933,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                     value={issueType}
                     onChange={(e) => setIssueType(e.target.value)}
                     disabled={anyBusy}
-                    className="min-h-11 w-full rounded-xl border border-line bg-graphite px-3 text-sm font-medium text-ink outline-none transition focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
+                    className="min-h-12 w-full rounded-xl border border-line bg-graphite px-3 text-sm font-medium text-ink outline-none transition focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
                   >
                     <option value="pickup">Pickup issue</option>
                     <option value="delivery">Delivery issue</option>
@@ -770,7 +960,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                 <Button
                   type="submit"
                   size="sm"
-                  className="min-h-11 px-5"
+                  className="min-h-12 px-5"
                   loading={busyAction === 'issue'}
                   disabled={anyBusy || !issueMessage.trim()}
                 >
@@ -779,7 +969,7 @@ export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAct
                 <Button
                   variant="outline"
                   size="sm"
-                  className="min-h-11 px-4"
+                  className="min-h-12 px-4"
                   disabled={anyBusy}
                   onClick={() => setIssueOpen(false)}
                 >

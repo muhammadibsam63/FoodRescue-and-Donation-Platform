@@ -16,6 +16,11 @@ export const ASSIGNMENT_STATUSES = [
 
 export const ASSIGNMENT_SOURCES = ['marketplace', 'assigned'];
 export const ISSUE_TYPES = ['pickup', 'delivery', 'other'];
+// Why a task was closed without a volunteer delivery. The status stays
+// "cancelled" (so the one-active-task-per-request index and reassign logic
+// are unchanged); closureType distinguishes an organization collecting the
+// food itself from a plain cancellation and from the donation itself ending.
+export const CLOSURE_TYPES = ['organization_self_pickup', 'donation_closed', ''];
 
 const issueReportSchema = new mongoose.Schema(
   {
@@ -90,6 +95,13 @@ const volunteerAssignmentSchema = new mongoose.Schema(
     cancelledAt: { type: Date, default: null },
     cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     cancelReason: { type: String, trim: true, maxlength: 300, default: '' },
+    // Set only when the task is closed because the organization collected
+    // the food itself (organization_self_pickup) or the donation ended
+    // (donation_closed: cancelled/expired/rejected). '' for every other
+    // state, including ordinary cancellations/releases.
+    closureType: { type: String, enum: CLOSURE_TYPES, default: '', index: true },
+    closedAt: { type: Date, default: null },
+    closedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     // True only for records created by the isolated demo seed (lib/demoSeed.js).
     demo: { type: Boolean, default: false, index: true },
   },
@@ -107,6 +119,8 @@ volunteerAssignmentSchema.index({ organization: 1, status: 1, createdAt: -1 });
 volunteerAssignmentSchema.index({ volunteer: 1, deliveredAt: 1 });
 volunteerAssignmentSchema.index({ status: 1, deadline: 1 });
 volunteerAssignmentSchema.index({ volunteer: 1, status: 1 });
+// Recent self-pickup closures for the volunteer history/overview feed.
+volunteerAssignmentSchema.index({ status: 1, closureType: 1, closedAt: -1 });
 
 export default mongoose.models.VolunteerAssignment ||
   mongoose.model('VolunteerAssignment', volunteerAssignmentSchema);

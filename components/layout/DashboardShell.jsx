@@ -57,7 +57,7 @@ const ROLE_LABEL = { volunteer: 'Volunteer', ...BASE_ROLE_LABEL };
 const ROLE_IDENTITY = {
   donor: { tagline: 'Contribution', dot: 'bg-[#7BD8A8]' },
   welfare: { tagline: 'Discovery', dot: 'bg-[#7BD8A8]' },
-  volunteer: { tagline: 'Delivery', dot: 'bg-[#F5C45E]' },
+  volunteer: { tagline: 'Delivery', dot: 'bg-[#2DD4BF]' },
   admin: { tagline: 'Operations', dot: 'bg-[#7BD8A8]' },
 };
 import { gsap, useGSAP } from '@/components/anim/gsap';
@@ -191,6 +191,16 @@ const PROFILE_LINK = {
   admin: '/admin/profile',
   volunteer: '/volunteer/profile',
 };
+
+// Volunteer-only mobile bottom navigation: large touch targets for
+// one-handed use on the road. Other portals keep the drawer only.
+const VOLUNTEER_BOTTOM_NAV = [
+  { href: '/volunteer', label: 'Overview', icon: faGaugeHigh, exact: true },
+  { href: '/volunteer/tasks', label: 'Tasks', icon: faTruckFast, badge: 'tasks', exact: true },
+  { href: '/volunteer/history', label: 'History', icon: faClockRotateLeft, exact: true },
+  { href: '/volunteer/notifications', label: 'Alerts', icon: faBell, badge: 'notifications', exact: true },
+  { href: '/volunteer/profile', label: 'Profile', icon: faUserPen, exact: true },
+];
 
 function itemMatches(item, pathname) {
   if (item.exact) return pathname === item.href;
@@ -368,9 +378,10 @@ export default function DashboardShell({ role, user, children }) {
   const notifCount = Math.max(unread, badges.notifications || 0);
   const homeHref = `/${role}`;
   const identity = ROLE_IDENTITY[role] || ROLE_IDENTITY.admin;
+  const isVolunteer = role === 'volunteer';
 
   return (
-    <div ref={shellRef} className="min-h-screen bg-canvas">
+    <div ref={shellRef} className={cn('min-h-screen', isVolunteer ? 'fb-vol text-[#F2F7F4]' : 'bg-canvas')}>
       {/* Mobile overlay */}
       {mobileOpen ? (
         <div className="animate-backdrop fixed inset-0 z-40 bg-black/70 backdrop-blur-[2px] lg:hidden" onClick={() => setMobileOpen(false)} aria-hidden="true" />
@@ -379,13 +390,16 @@ export default function DashboardShell({ role, user, children }) {
       {/* Sidebar — deep forest */}
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-50 flex w-[284px] max-w-[86vw] flex-col overflow-hidden bg-[linear-gradient(180deg,#064A35_0%,#04382A_55%,#03291E_100%)] text-white shadow-pop transition-transform duration-300 lg:translate-x-0 lg:shadow-none',
+          'fixed inset-y-0 left-0 z-50 flex w-[284px] max-w-[86vw] flex-col overflow-hidden text-white shadow-pop transition-transform duration-300 lg:translate-x-0 lg:shadow-none',
+          isVolunteer
+            ? 'border-r border-emerald-300/10 bg-[linear-gradient(180deg,#1A221E_0%,#121915_55%,#0B100E_100%)]'
+            : 'bg-[linear-gradient(180deg,#064A35_0%,#04382A_55%,#03291E_100%)]',
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         )}
         aria-label="Dashboard navigation"
       >
-        <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-[#20A66A]/20 blur-3xl" aria-hidden="true" />
-        <div className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-[#12865A]/25 blur-3xl" aria-hidden="true" />
+        <div className={cn('pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full blur-3xl', isVolunteer ? 'bg-teal-400/15' : 'bg-[#20A66A]/20')} aria-hidden="true" />
+        <div className={cn('pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full blur-3xl', isVolunteer ? 'bg-emerald-500/15' : 'bg-[#12865A]/25')} aria-hidden="true" />
 
         <div className="relative flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-5">
           <Logo href={homeHref} variant="light" markClassName="h-9 w-9 shrink-0" />
@@ -419,7 +433,7 @@ export default function DashboardShell({ role, user, children }) {
                       key={item.href}
                       href={item.href}
                       data-active={active ? 'true' : 'false'}
-                      className="dash-nav-link fb-sidebar-item group"
+                      className={cn('dash-nav-link fb-sidebar-item group', isVolunteer && 'min-h-[52px]')}
                       aria-current={active ? 'page' : undefined}
                     >
                       <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition', active ? 'bg-[#12865A] text-white shadow-[0_6px_16px_-6px_rgba(18,134,90,0.9)]' : 'bg-white/[0.07] text-emerald-100/70 group-hover:bg-white/[0.14] group-hover:text-white')}>
@@ -477,7 +491,14 @@ export default function DashboardShell({ role, user, children }) {
 
       {/* Main column */}
       <div className="flex min-h-screen min-w-0 flex-col lg:pl-[284px]">
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-2.5 border-b border-line bg-[#FAFCF9] px-4 sm:gap-3 sm:px-6">
+        <header
+          className={cn(
+            'sticky top-0 z-30 flex h-16 items-center gap-2.5 border-b px-4 sm:gap-3 sm:px-6',
+            isVolunteer
+              ? 'border-emerald-300/10 bg-[#0E1512]/85 backdrop-blur-xl'
+              : 'border-line bg-[#FAFCF9]'
+          )}
+        >
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
@@ -676,7 +697,13 @@ export default function DashboardShell({ role, user, children }) {
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main
+          className={cn(
+            'min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8',
+            // Keep content clear of the volunteer bottom nav + safe area.
+            isVolunteer && 'pb-[calc(7.5rem_+_env(safe-area-inset-bottom,0px))] lg:pb-8'
+          )}
+        >
           {announcement && !announcementHidden ? (
             <div className="mx-auto mb-5 flex w-full max-w-[1320px] items-start gap-3 rounded-2xl border border-emerald-100 bg-mint/70 px-4 py-3 text-sm text-softemerald">
               <Icon icon={faBullhorn} className="mt-0.5 h-4 w-4 shrink-0" />
@@ -696,6 +723,43 @@ export default function DashboardShell({ role, user, children }) {
           </div>
         </main>
       </div>
+
+      {/* Volunteer mobile bottom navigation (volunteer portal only) */}
+      {isVolunteer && !mobileOpen ? (
+        <nav className="fb-vol-bottomnav fixed inset-x-0 bottom-0 z-40 lg:hidden" aria-label="Volunteer">
+          <ul className="mx-auto grid max-w-xl grid-cols-5 px-1.5 pt-1.5">
+            {VOLUNTEER_BOTTOM_NAV.map((item) => {
+              const active = itemMatches(item, pathname);
+              const count = item.badge ? badges[item.badge] || 0 : 0;
+              return (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={count > 0 ? `${item.label}, ${count} pending` : item.label}
+                    className={cn(
+                      'relative flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[11px] font-semibold transition active:scale-[0.97]',
+                      active
+                        ? 'bg-emerald-400/15 text-emerald-200 shadow-[inset_0_0_0_1px_rgba(52,211,153,0.35)]'
+                        : 'text-[#A9BAB1] hover:bg-white/[0.06] hover:text-white'
+                    )}
+                  >
+                    <span className="relative">
+                      <Icon icon={item.icon} className="h-5 w-5" />
+                      {count > 0 ? (
+                        <span className="num absolute -right-3 -top-2 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-teal-300 px-1 text-[10px] font-extrabold leading-none text-[#06231B]">
+                          {count > 99 ? '99+' : count}
+                        </span>
+                      ) : null}
+                    </span>
+                    {item.label}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      ) : null}
     </div>
   );
 }
