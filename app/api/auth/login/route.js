@@ -56,18 +56,20 @@ export async function POST(req) {
         403
       );
     }
-    user.lastLoginAt = new Date();
-    await user.save();
-
     await setSessionCookie(user);
-    await logActivity({
-      actor: user,
-      action: 'auth.login',
-      entityType: 'User',
-      entityId: user._id,
-      description: 'Signed in',
-      req,
-    });
+    // Bookkeeping in parallel — neither should serialise behind the other
+    // and delay the redirect to the dashboard.
+    await Promise.all([
+      User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } }),
+      logActivity({
+        actor: user,
+        action: 'auth.login',
+        entityType: 'User',
+        entityId: user._id,
+        description: 'Signed in',
+        req,
+      }),
+    ]);
 
     return ok({ user: publicUser(user), redirectTo: ROLE_HOME[user.role] || '/' });
   } catch (error) {

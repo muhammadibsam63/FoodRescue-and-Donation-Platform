@@ -15,15 +15,21 @@ export async function GET() {
 
   try {
     await connectDB();
-    const unreadNotifications = await Notification.countDocuments({ user: auth.user.id, read: false });
+    const [unreadNotifications, settings] = await Promise.all([
+      Notification.countDocuments({ user: auth.user.id, read: false }),
+      getSettings(),
+    ]);
     const badges = { notifications: unreadNotifications };
 
     if (auth.user.role === 'donor' || auth.user.role === 'welfare') {
       const ownerField = auth.user.role === 'donor' ? 'donor' : 'organization';
-      if (auth.user.role === 'donor') {
-        badges.requests = await DonationRequest.countDocuments({ donor: auth.user.id, status: 'pending' });
-      }
-      const ownedRequests = await DonationRequest.find({ [ownerField]: auth.user.id }).select('_id').lean();
+      const [pendingRequests, ownedRequests] = await Promise.all([
+        auth.user.role === 'donor'
+          ? DonationRequest.countDocuments({ donor: auth.user.id, status: 'pending' })
+          : Promise.resolve(0),
+        DonationRequest.find({ [ownerField]: auth.user.id }).select('_id').lean(),
+      ]);
+      if (auth.user.role === 'donor') badges.requests = pendingRequests;
       const [activeCodes, awaitingReady] = await Promise.all([
         PickupVerification.countDocuments({
           request: { $in: ownedRequests.map((r) => r._id) },
@@ -37,7 +43,6 @@ export async function GET() {
       badges.verifications = await WelfareOrganization.countDocuments({ verificationStatus: 'pending' });
     }
 
-    const settings = await getSettings();
     return ok({ badges, announcement: settings.announcement || '' });
   } catch (error) {
     return handleError(error);

@@ -138,9 +138,11 @@ export default function LoginForm({ next = '' }) {
     formState: { errors, isSubmitting },
   } = useForm({ resolver: zodResolver(loginSchema), defaultValues: { email: '', password: '' } });
 
-  const busy = isSubmitting || checking || demoBusy;
+  const busy = isSubmitting || demoBusy;
 
   useEffect(() => {
+    // Warm the dashboard routes so the post-login redirect is instant.
+    ['/admin', '/donor', '/welfare', '/volunteer'].forEach((href) => router.prefetch(href));
     let active = true;
     fetch('/api/auth/me', { cache: 'no-store' })
       .then((res) => res.json())
@@ -167,7 +169,7 @@ export default function LoginForm({ next = '' }) {
     setValue('email', account.email, { shouldValidate: true });
     setValue('password', account.password, { shouldValidate: true });
     setShowPassword(true);
-    await new Promise((resolve) => setTimeout(resolve, 550));
+    await new Promise((resolve) => setTimeout(resolve, 120));
     try {
       const data = await apiFetch('/api/auth/login', {
         method: 'POST',
@@ -175,7 +177,6 @@ export default function LoginForm({ next = '' }) {
       });
       toast.success(`Welcome back, ${data.user.name.split(' ')[0]}`);
       router.replace(safeNext || data.redirectTo || '/');
-      router.refresh();
     } catch (err) {
       setFormError(err.message);
       setSelectedDemo('');
@@ -190,7 +191,6 @@ export default function LoginForm({ next = '' }) {
       const data = await apiFetch('/api/auth/login', { method: 'POST', body: values });
       toast.success(`Welcome back, ${data.user.name.split(' ')[0]}`);
       router.replace(safeNext || data.redirectTo || '/');
-      router.refresh();
     } catch (err) {
       setFormError(err.message);
     }

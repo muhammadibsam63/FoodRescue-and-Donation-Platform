@@ -353,7 +353,6 @@ export default function DashboardShell({ role, user, children }) {
       /* session cookie is cleared server-side on next request regardless */
     }
     router.replace('/login');
-    router.refresh();
   }
 
   function submitSearch(event) {

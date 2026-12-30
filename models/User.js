@@ -38,6 +38,10 @@ const userSchema = new mongoose.Schema(
     },
     // True only for records created by the isolated demo seed (lib/demoSeed.js).
     demo: { type: Boolean, default: false, index: true },
+    // SHA-256 of the env demo-account config last synced by lib/demoAdmin.js.
+    // Lets a cold serverless instance verify demo accounts with one cheap
+    // query instead of four sequential bcrypt compares before login.
+    demoSyncFingerprint: { type: String, select: false },
   },
   { timestamps: true }
 );
