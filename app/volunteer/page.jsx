@@ -99,7 +99,7 @@ export default function VolunteerOverviewPage() {
             >
               {nextTask ? (
                 <div className="p-4 sm:p-5">
-                  <TaskCard task={nextTask} busyId={busyId} onAdvance={advance} />
+                  <TaskCard task={nextTask} busyId={busyId} onAdvance={advance} onChanged={() => reload({ silent: true })} />
                 </div>
               ) : (
                 <div className="p-5 sm:p-6">

@@ -15,6 +15,8 @@ import { KARACHI_CENTER, sanitizeCoords } from '@/lib/geo';
 // Props:
 //   markers: [{ lat, lng, label, type: 'donation'|'org'|'pickup'|'destination'|'volunteer' }]
 //   route:   { from: {lat,lng}, to: {lat,lng}, label }  pickup -> destination polyline
+//   routePath: [[lat, lng], ...] road-route polyline (takes precedence over
+//              the straight `route` line when it has at least two points)
 //   heatAreas: [{ lat, lng, count, intensity, radiusMeters, label }] aggregate circles
 //   center, zoom, height, radiusKm (circle around each marker), className
 //   privacyNote: string shown under the map (default area-level note when a
@@ -52,6 +54,7 @@ function escapeHtml(value) {
 export default function LocationMap({
   markers = [],
   route = null,
+  routePath = null,
   heatAreas = [],
   center,
   zoom = 12,
@@ -71,12 +74,21 @@ export default function LocationMap({
   const routeFrom = sanitizeCoords(route?.from);
   const routeTo = sanitizeCoords(route?.to);
   const hasRoute = Boolean(routeFrom && routeTo);
+  const validRoutePath = (Array.isArray(routePath) ? routePath : [])
+    .map((point) => {
+      const coords = Array.isArray(point)
+        ? sanitizeCoords({ lat: Number(point[0]), lng: Number(point[1]) })
+        : sanitizeCoords(point);
+      return coords ? [coords.lat, coords.lng] : null;
+    })
+    .filter(Boolean);
+  const hasRoutePath = validRoutePath.length > 1;
   const validHeat = heatAreas
     .map((h) => ({ ...h, coords: sanitizeCoords(h) }))
     .filter((h) => h.coords);
-  const hasContent = validMarkers.length > 0 || hasRoute || validHeat.length > 0;
+  const hasContent = validMarkers.length > 0 || hasRoute || hasRoutePath || validHeat.length > 0;
 
-  const contentKey = JSON.stringify({ markers, route, heatAreas, center, zoom, radiusKm });
+  const contentKey = JSON.stringify({ markers, route, routePath: validRoutePath, heatAreas, center, zoom, radiusKm });
 
   useEffect(() => {
     if (!hasContent) {
@@ -95,7 +107,11 @@ export default function LocationMap({
         const parsed = JSON.parse(contentKey);
         const points = [];
         const first =
-          validMarkers[0]?.coords || (hasRoute ? routeFrom : null) || validHeat[0]?.coords || KARACHI_CENTER;
+          validMarkers[0]?.coords ||
+          (hasRoutePath ? { lat: validRoutePath[0][0], lng: validRoutePath[0][1] } : null) ||
+          (hasRoute ? routeFrom : null) ||
+          validHeat[0]?.coords ||
+          KARACHI_CENTER;
         const c = sanitizeCoords(parsed.center) || first;
 
         map = L.map(containerRef.current, {
@@ -124,9 +140,23 @@ export default function LocationMap({
           if (h.label) circle.bindPopup(escapeHtml(h.label));
         });
 
-        // Pickup -> destination route polyline (straight-line guide, not
-        // turn-by-turn directions; labelled as such in the popup).
-        if (hasRoute) {
+        // Road-route polyline from OSRM geometry when the caller fetched one.
+        if (hasRoutePath) {
+          const step = Math.max(1, Math.floor(validRoutePath.length / 120));
+          validRoutePath.forEach((point, i) => {
+            if (i % step === 0 || i === validRoutePath.length - 1) points.push(point);
+          });
+          const line = L.polyline(validRoutePath, {
+            color: '#12865A',
+            weight: 5,
+            opacity: 0.9,
+            lineCap: 'round',
+            lineJoin: 'round',
+          }).addTo(map);
+          line.bindPopup(escapeHtml(route?.label || 'Road route estimate (not live traffic directions)'));
+        } else if (hasRoute) {
+          // Pickup -> destination straight-line guide, not turn-by-turn
+          // directions; labelled as such in the popup.
           points.push([routeFrom.lat, routeFrom.lng], [routeTo.lat, routeTo.lng]);
           const line = L.polyline(
             [
@@ -189,7 +219,8 @@ export default function LocationMap({
     privacyNote !== '' &&
     (privacyNote ||
       validMarkers.some((m) => m.type === 'donation' || m.type === 'pickup' || !m.type) ||
-      hasRoute);
+      hasRoute ||
+      hasRoutePath);
 
   if (status === 'empty') {
     return (

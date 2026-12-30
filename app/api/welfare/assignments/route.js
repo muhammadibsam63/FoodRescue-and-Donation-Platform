@@ -6,6 +6,7 @@ import WelfareOrganization from '@/models/WelfareOrganization';
 import { requireUser, ok, fail, readJson, handleError, checkRate, zodFail } from '@/lib/api';
 import { NOTIFICATION_TYPES } from '@/lib/constants';
 import { notify } from '@/lib/notifications';
+import { deliveryTaskFields, rebindPickupToVolunteer } from '@/lib/delivery';
 import {
   assignmentCancelSchema,
   assignmentCreateSchema,
@@ -19,9 +20,11 @@ export const dynamic = 'force-dynamic';
 
 // Welfare-side volunteer assignments for the signed-in organization.
 // POST { requestId, volunteerId, notes? } assigns an approved volunteer to an
-// accepted request owned by this organization. GET lists own assignments.
-// PATCH { assignmentId, action: "cancel", reason? } cancels a live assignment
-// so the request can be re-assigned.
+// accepted request owned by this organization, converting an unclaimed
+// marketplace task when one exists. GET lists own assignments.
+// PATCH { assignmentId, action: "cancel", reason? } cancels a live/available
+// assignment; PATCH { assignmentId, action: "confirm_handover" } confirms a
+// delivered task's handover (delivered -> completed).
 export async function GET(req) {
   const auth = await requireUser(['welfare']);
   if (auth.response) return auth.response;
@@ -31,7 +34,7 @@ export async function GET(req) {
     const { searchParams } = new URL(req.url);
     const status = searchParams.get('status');
     const query = { organization: auth.user.id };
-    if (status && ['assigned', 'accepted', 'on_the_way', 'arrived', 'collected', 'delivered', 'cancelled'].includes(status)) {
+    if (status && ['available', 'assigned', 'accepted', 'on_the_way', 'arrived', 'collected', 'delivering', 'arrived_dropoff', 'delivered', 'completed', 'cancelled'].includes(status)) {
       query.status = status;
     }
     const assignments = await VolunteerAssignment.find(query).sort({ createdAt: -1 }).limit(100).lean();
@@ -95,32 +98,60 @@ export async function POST(req) {
       return fail('This volunteer is not approved for assignments.', 409);
     }
 
-    const existing = await VolunteerAssignment.findOne({ request: request._id, status: { $ne: 'cancelled' } })
-      .select('_id status')
-      .lean();
-    if (existing) {
-      return fail('This request already has a volunteer assigned. Cancel that assignment before re-assigning.', 409);
-    }
+    const taskFields = deliveryTaskFields({ request, donation, org });
+    const now = new Date();
+    // An unclaimed marketplace task is converted in place (atomically, so a
+    // volunteer claiming at the same moment wins or loses cleanly); any other
+    // live assignment blocks re-assignment.
+    let assignment = await VolunteerAssignment.findOneAndUpdate(
+      { request: request._id, organization: auth.user.id, status: 'available' },
+      {
+        $set: {
+          volunteer: resolved.user._id,
+          assignedBy: auth.user.id,
+          source: 'assigned',
+          status: 'assigned',
+          notes: notes || '',
+          ...taskFields,
+        },
+        $push: { history: { status: 'assigned', at: now, by: auth.user.id, byRole: 'welfare', note: notes || '' } },
+      },
+      { new: true }
+    ).lean();
 
-    let assignment;
-    try {
-      assignment = await VolunteerAssignment.create({
-        request: request._id,
-        donation: donation._id,
-        donor: donation.donor,
-        organization: auth.user.id,
-        volunteer: resolved.user._id,
-        assignedBy: auth.user.id,
-        status: 'assigned',
-        notes: notes || '',
-        history: [{ status: 'assigned', at: new Date(), by: auth.user.id, byRole: 'welfare', note: notes || '' }],
-      });
-    } catch (createError) {
-      if (createError?.code === 11000) {
+    if (!assignment) {
+      const existing = await VolunteerAssignment.findOne({ request: request._id, status: { $ne: 'cancelled' } })
+        .select('_id status')
+        .lean();
+      if (existing) {
         return fail('This request already has a volunteer assigned. Cancel that assignment before re-assigning.', 409);
       }
-      throw createError;
+      try {
+        const created = await VolunteerAssignment.create({
+          request: request._id,
+          donation: donation._id,
+          donor: donation.donor,
+          organization: auth.user.id,
+          volunteer: resolved.user._id,
+          assignedBy: auth.user.id,
+          source: 'assigned',
+          status: 'assigned',
+          notes: notes || '',
+          ...taskFields,
+          history: [{ status: 'assigned', at: now, by: auth.user.id, byRole: 'welfare', note: notes || '' }],
+        });
+        assignment = created.toObject();
+      } catch (createError) {
+        if (createError?.code === 11000) {
+          return fail('This request already has a volunteer assigned. Cancel that assignment before re-assigning.', 409);
+        }
+        throw createError;
+      }
     }
+
+    await rebindPickupToVolunteer(request._id, resolved.user._id).catch((e) =>
+      console.error('[delivery] pickup rebind on assign failed:', e.message)
+    );
 
     await notify(resolved.user._id, {
       type: NOTIFICATION_TYPES.SYSTEM,
@@ -145,10 +176,10 @@ export async function POST(req) {
       req,
     });
 
-    const contexts = await loadAssignmentContexts([assignment.toObject()]);
+    const contexts = await loadAssignmentContexts([assignment]);
     return ok(
       {
-        assignment: shapeAssignment(assignment.toObject(), {
+        assignment: shapeAssignment(assignment, {
           ...contexts.get(String(assignment._id)),
           revealContacts: true,
         }),
@@ -172,12 +203,62 @@ export async function PATCH(req) {
     if (error) return error;
     const parsed = assignmentCancelSchema.safeParse(body);
     if (!parsed.success) return zodFail(parsed.error);
-    const { assignmentId, reason } = parsed.data;
+    const { assignmentId, action, reason } = parsed.data;
 
     await connectDB();
     const assignment = await VolunteerAssignment.findOne({ _id: assignmentId, organization: auth.user.id }).lean();
     if (!assignment) return fail('Assignment not found.', 404);
-    if (['delivered', 'cancelled'].includes(assignment.status)) {
+    const donationForTitle = await Donation.findById(assignment.donation).select('title').lean();
+    const title = donationForTitle?.title || 'a donation';
+
+    if (action === 'confirm_handover') {
+      if (assignment.status !== 'delivered') {
+        return fail('Handover can only be confirmed after the volunteer marks the task delivered.', 409);
+      }
+      const confirmedAt = new Date();
+      const confirmed = await VolunteerAssignment.findOneAndUpdate(
+        { _id: assignment._id, organization: auth.user.id, status: 'delivered' },
+        {
+          $set: { status: 'completed', handoverConfirmedAt: confirmedAt, handoverConfirmedBy: auth.user.id },
+          $push: {
+            history: { status: 'completed', at: confirmedAt, by: auth.user.id, byRole: 'welfare', note: reason || 'Handover confirmed.' },
+          },
+        },
+        { new: true }
+      ).lean();
+      if (!confirmed) return fail('This assignment changed before handover could be confirmed. Refresh and try again.', 409);
+
+      if (confirmed.volunteer) {
+        await notify(confirmed.volunteer, {
+          type: NOTIFICATION_TYPES.DELIVERY_COMPLETED,
+          title: 'Handover confirmed',
+          message: `The organization confirmed handover for "${title}". Thank you for delivering it.`,
+          link: '/volunteer',
+        });
+      }
+      await notify(confirmed.donor, {
+        type: NOTIFICATION_TYPES.DELIVERY_COMPLETED,
+        title: 'Delivery completed',
+        message: `The organization confirmed handover of "${title}".`,
+        link: '/donor/requests',
+      });
+      await logAudit({
+        actor: auth.user,
+        action: 'volunteer.handover_confirm',
+        entityType: 'VolunteerAssignment',
+        entityId: confirmed._id,
+        description: `Confirmed handover for "${title}"`,
+        meta: { volunteerId: confirmed.volunteer ? String(confirmed.volunteer) : null },
+        req,
+      });
+      const confirmedContexts = await loadAssignmentContexts([confirmed]);
+      return ok({
+        assignment: shapeAssignment(confirmed, { ...confirmedContexts.get(String(confirmed._id)), revealContacts: false }),
+        message: 'Handover confirmed. The volunteer and donor were notified.',
+      });
+    }
+
+    if (['delivered', 'completed', 'cancelled'].includes(assignment.status)) {
       return fail(`A ${assignment.status} assignment cannot be cancelled.`, 409);
     }
 
@@ -192,15 +273,17 @@ export async function PATCH(req) {
     ).lean();
     if (!updated) return fail('This assignment changed before it could be cancelled. Refresh and try again.', 409);
 
-    const donation = await Donation.findById(assignment.donation).select('title').lean();
-    await notify(assignment.volunteer, {
-      type: NOTIFICATION_TYPES.SYSTEM,
-      title: 'Pickup task cancelled',
-      message: `The pickup task for "${donation?.title || 'a donation'}" was cancelled by the organization.${reason ? ` Reason: ${reason}` : ''}`,
-      link: '/volunteer',
-    });
+    const donation = donationForTitle;
+    if (assignment.volunteer) {
+      await notify(assignment.volunteer, {
+        type: NOTIFICATION_TYPES.DELIVERY_CANCELLED,
+        title: 'Pickup task cancelled',
+        message: `The pickup task for "${donation?.title || 'a donation'}" was cancelled by the organization.${reason ? ` Reason: ${reason}` : ''}`,
+        link: '/volunteer',
+      });
+    }
     await notify(assignment.donor, {
-      type: NOTIFICATION_TYPES.SYSTEM,
+      type: NOTIFICATION_TYPES.DELIVERY_CANCELLED,
       title: 'Volunteer assignment cancelled',
       message: `The volunteer assignment for "${donation?.title || 'your donation'}" was cancelled by the organization.`,
       link: '/donor/requests',
@@ -212,7 +295,7 @@ export async function PATCH(req) {
       entityType: 'VolunteerAssignment',
       entityId: assignment._id,
       description: `Cancelled volunteer assignment for "${donation?.title || 'donation'}"${reason ? ` — ${reason}` : ''}`,
-      meta: { volunteerId: String(assignment.volunteer), from: assignment.status, reason },
+      meta: { volunteerId: assignment.volunteer ? String(assignment.volunteer) : null, from: assignment.status, reason },
       req,
     });
 

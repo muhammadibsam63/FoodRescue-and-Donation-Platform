@@ -1,14 +1,35 @@
 import mongoose from 'mongoose';
 
 export const ASSIGNMENT_STATUSES = [
+  'available',
   'assigned',
   'accepted',
   'on_the_way',
   'arrived',
   'collected',
+  'delivering',
+  'arrived_dropoff',
   'delivered',
+  'completed',
   'cancelled',
 ];
+
+export const ASSIGNMENT_SOURCES = ['marketplace', 'assigned'];
+export const ISSUE_TYPES = ['pickup', 'delivery', 'other'];
+
+const issueReportSchema = new mongoose.Schema(
+  {
+    by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    byRole: { type: String, trim: true, maxlength: 20, default: '' },
+    type: { type: String, enum: ISSUE_TYPES, default: 'other' },
+    message: { type: String, trim: true, maxlength: 500, default: '' },
+    at: { type: Date, default: Date.now },
+    status: { type: String, enum: ['open', 'resolved'], default: 'open' },
+    resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    resolvedAt: { type: Date, default: null },
+  },
+  { _id: true }
+);
 
 const historySchema = new mongoose.Schema(
   {
@@ -21,19 +42,36 @@ const historySchema = new mongoose.Schema(
   { _id: false }
 );
 
-// One welfare organization assigns one approved volunteer to collect an
-// accepted donation request from the donor and deliver it to the organization.
-// This lifecycle is deliberately separate from pickup-code verification: a
-// volunteer marking "collected"/"delivered" never bypasses the welfare
-// organization's pickup verification or distribution recording.
+// A delivery task for one accepted donation request: either assigned by the
+// welfare organization to a chosen volunteer, or published to the volunteer
+// marketplace (status "available", volunteer null) for an approved volunteer
+// to claim. Lifecycle: available/assigned -> accepted -> on_the_way ->
+// arrived -> collected -> delivering -> arrived_dropoff -> delivered ->
+// completed (organization confirms handover). This lifecycle is deliberately
+// separate from pickup-code verification: a volunteer marking
+// "collected"/"delivered" never bypasses the welfare organization's pickup
+// verification or distribution recording.
 const volunteerAssignmentSchema = new mongoose.Schema(
   {
     request: { type: mongoose.Schema.Types.ObjectId, ref: 'DonationRequest', required: true },
     donation: { type: mongoose.Schema.Types.ObjectId, ref: 'Donation', required: true, index: true },
     donor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     organization: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    volunteer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    // Null while a marketplace task is still "available" (unclaimed).
+    volunteer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    source: { type: String, enum: ASSIGNMENT_SOURCES, default: 'assigned', index: true },
+    // Volunteers who rejected/released this marketplace task; it stays
+    // available to everyone else but is hidden from them.
+    rejectedBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    deadline: { type: Date, default: null },
+    pickupInstructions: { type: String, trim: true, maxlength: 1000, default: '' },
+    deliveryInstructions: { type: String, trim: true, maxlength: 1000, default: '' },
+    // Estimates only (area/exact-coordinate haversine at an assumed speed);
+    // null when either endpoint is unknown. Never presented as live routing.
+    estimatedDistanceKm: { type: Number, default: null },
+    estimatedDurationMin: { type: Number, default: null },
+    issueReports: { type: [issueReportSchema], default: [] },
     status: { type: String, enum: ASSIGNMENT_STATUSES, default: 'assigned', index: true },
     notes: { type: String, trim: true, maxlength: 500, default: '' },
     history: { type: [historySchema], default: [] },
@@ -41,7 +79,11 @@ const volunteerAssignmentSchema = new mongoose.Schema(
     onTheWayAt: { type: Date, default: null },
     arrivedAt: { type: Date, default: null },
     collectedAt: { type: Date, default: null },
+    deliveryStartedAt: { type: Date, default: null },
+    arrivedDropoffAt: { type: Date, default: null },
     deliveredAt: { type: Date, default: null },
+    handoverConfirmedAt: { type: Date, default: null },
+    handoverConfirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     cancelledAt: { type: Date, default: null },
     cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     cancelReason: { type: String, trim: true, maxlength: 300, default: '' },
@@ -60,6 +102,8 @@ volunteerAssignmentSchema.index(
 volunteerAssignmentSchema.index({ volunteer: 1, status: 1, createdAt: -1 });
 volunteerAssignmentSchema.index({ organization: 1, status: 1, createdAt: -1 });
 volunteerAssignmentSchema.index({ volunteer: 1, deliveredAt: 1 });
+volunteerAssignmentSchema.index({ status: 1, deadline: 1 });
+volunteerAssignmentSchema.index({ volunteer: 1, status: 1 });
 
 export default mongoose.models.VolunteerAssignment ||
   mongoose.model('VolunteerAssignment', volunteerAssignmentSchema);

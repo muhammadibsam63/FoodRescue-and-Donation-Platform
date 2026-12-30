@@ -106,6 +106,12 @@ function PickupCard({ item, onReady, busy }) {
               <h3 className="font-display text-[17px] font-bold text-ink">{d?.title || 'Donation'}</h3>
               {expired ? <Badge tone="amber">Code expired</Badge> : <StatusBadge status={item.status} />}
               {d?.status ? <StatusBadge status={d.status} /> : null}
+              {item.delivery ? (
+                <Badge tone={item.delivery.status === 'completed' ? 'dark' : 'mint'}>
+                  Delivery: {item.delivery.statusLabel}
+                  {item.delivery.volunteerName ? ` · ${item.delivery.volunteerName}` : ''}
+                </Badge>
+              ) : null}
             </div>
             <p className="mt-1 text-xs text-muted">
               {d ? `${formatQuantity(d.quantity, unitLabel(d.quantityUnit))} · ${d.pickupArea}, Karachi` : ''}

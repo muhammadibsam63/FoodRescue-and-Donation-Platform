@@ -4,6 +4,8 @@ import Donation from '@/models/Donation';
 import DonationRequest from '@/models/DonationRequest';
 import WelfareOrganization from '@/models/WelfareOrganization';
 import User from '@/models/User';
+import VolunteerAssignment from '@/models/VolunteerAssignment';
+import { ASSIGNMENT_LABELS } from '@/lib/volunteer';
 import { requireUser, ok, handleError } from '@/lib/api';
 import { VERIFICATION_STATUSES } from '@/lib/constants';
 import { expireStaleDonations, expirePickupCodes } from '@/lib/lifecycle';
@@ -95,6 +97,29 @@ export async function GET(req) {
     const requestMap = new Map(requests.map((r) => [String(r._id), r]));
     const orgMap = new Map(orgs.map((o) => [String(o.user), o]));
     const donorMap = new Map(donors.map((d) => [String(d._id), d]));
+    const assignments = requestIds.length
+      ? await VolunteerAssignment.find({ request: { $in: requestIds }, status: { $ne: 'cancelled' } })
+          .select('request status volunteer handoverConfirmedAt deliveredAt deadline')
+          .lean()
+      : [];
+    const volunteerIds = [...new Set(assignments.map((a) => a.volunteer).filter(Boolean).map(String))];
+    const volunteerUsers = volunteerIds.length
+      ? await User.find({ _id: { $in: volunteerIds } }).select('name').lean()
+      : [];
+    const volunteerNameMap = new Map(volunteerUsers.map((u) => [String(u._id), u.name]));
+    const deliveryByRequest = new Map(
+      assignments.map((a) => [
+        String(a.request),
+        {
+          status: a.status,
+          statusLabel: ASSIGNMENT_LABELS[a.status] || a.status,
+          volunteerName: a.volunteer ? volunteerNameMap.get(String(a.volunteer)) || '' : '',
+          deadline: a.deadline || null,
+          deliveredAt: a.deliveredAt || null,
+          handoverConfirmedAt: a.handoverConfirmedAt || null,
+        },
+      ])
+    );
 
     function shapeDonation(donation, revealAddress, isWelfare, isAdmin) {
       if (!donation) return null;
@@ -145,6 +170,7 @@ export async function GET(req) {
         attempts: v.attempts || 0,
         lockedUntil: v.lockedUntil || null,
         boundVolunteer: v.volunteer ? String(v.volunteer) : null,
+        delivery: deliveryByRequest.get(String(v.request)) || null,
         token: isDonor && v.status === 'active' ? displayPickupSecrets(v).token : undefined,
         qrPayload: isDonor && v.status === 'active' ? appUrl(`/welfare/verify?token=${displayPickupSecrets(v).token}`) : undefined,
         donation: shapeDonation(donation, revealAddress, isWelfare, isAdmin),
@@ -174,6 +200,7 @@ export async function GET(req) {
           usedAt: null,
           method: null,
           requestId: String(r._id),
+          delivery: deliveryByRequest.get(String(r._id)) || null,
           donation: shapeDonation(donation, isDonor || isWelfare || isAdmin, isWelfare, isAdmin),
           organization: shapeOrg(orgMap.get(String(r.organization))),
           request: {

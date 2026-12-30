@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.1.0 — 2026-12-30 (delivery marketplace)
+- Delivery task auto-created when donor marks ready; approved volunteers
+  browse Available tasks and claim atomically (one winner, concurrent-safe),
+  reject/release returns task to the pool, issue reports notify
+  organization + donor + admins.
+- Full delivery stages: accepted -> on the way -> arrived at pickup ->
+  pickup code verified -> collected -> delivering -> arrived at drop-off ->
+  delivered (awaiting confirmation) -> organization confirms handover ->
+  completed. Collected is gated on pickup verification.
+- Volunteer task map: pickup + drop-off markers, OSRM road route with
+  labelled distance/duration estimate (straight-line fallback), navigation
+  links, consent-only own-location marker (never saved/faked).
+- Admin Delivery Monitoring (/admin/deliveries): counts, filters, open
+  issues resolve, cancel. Donor pickup view shows delivery status/volunteer.
+- Delivery notifications for every stage; task deadline/instructions/
+  estimates; contact + exact coords only for assigned parties.
+- Known limit: request acceptance remains exclusive to one organization
+  (serving limits enforced, no overbooking); partial multi-organization
+  allocation is not enabled.
+
 ## 2.0.0 — 2026-12-24
 - Obsidian/Ivory/Champagne-Gold redesign across public, auth and all four
   dashboards; Manrope + Inter; landing hero; `/transparency` page.

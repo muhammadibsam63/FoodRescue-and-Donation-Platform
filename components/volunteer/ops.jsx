@@ -1,26 +1,35 @@
 'use client';
 
 // Shared volunteer / distribution UI helpers.
-// The ops APIs are built by a parallel worker, so every reader below is
-// defensive about response shape: flat records, nested
-// { assignment, donation, request, organization } records, and the common
-// list envelopes ({ tasks }, { assignments }, { items }, bare arrays) all work.
+// Readers below are defensive about response shape: the shaped task contract
+// ({ id, status, donation, donor, organization, volunteer, ... }), flat
+// records, nested { assignment, donation, request, organization } records,
+// and the common list envelopes ({ tasks }, { assignments }, bare arrays)
+// all work, so older pages keep rendering while the backend evolves.
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   faBoxOpen,
   faBuilding,
-  faCalendarCheck,
-  faCircleCheck,
   faClipboardCheck,
   faHandHoldingHeart,
-  faLocationDot,
-  faPhone,
-  faTruckFast,
   faUsers,
+  faCalendarCheck,
+  faCircleCheck,
+  faClock,
+  faFlag,
+  faKey,
+  faLocationDot,
+  faMap,
+  faPhone,
+  faRoute,
+  faTriangleExclamation,
+  faTruckFast,
+  faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import { categoryImage, unitLabel } from '@/lib/constants';
-import { formatNumber, formatQuantity, formatShortDateTime, relativeTime } from '@/utils/format';
+import { formatNumber, formatQuantity, formatShortDateTime, relativeTime, timeUntil } from '@/utils/format';
 import { cn } from '@/utils/cn';
 import Icon from '@/components/ui/Icon';
 import Button from '@/components/ui/Button';
@@ -29,6 +38,16 @@ import FoodImage from '@/components/ui/FoodImage';
 import { apiFetch } from '@/utils/api';
 import { useToast } from '@/components/ui/Toast';
 import { InfoTile, ProgressSteps } from '@/components/dashboard/blocks';
+
+// Leaflet is heavy and only needed once a volunteer opens the route map.
+const PickupRouteMap = dynamic(() => import('@/components/map/PickupRouteMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-[280px] items-center justify-center rounded-2xl border border-line bg-soft text-sm font-medium text-muted" role="status">
+      Loading route map…
+    </div>
+  ),
+});
 
 export function asArray(data, keys = []) {
   if (Array.isArray(data)) return data;
@@ -55,22 +74,69 @@ export function num(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-/* ---------------- Assignment status flow ---------------- */
+function validCoords(coords) {
+  if (!coords || typeof coords !== 'object') return null;
+  const lat = Number(coords.lat);
+  const lng = Number(coords.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) return null;
+  return { lat, lng };
+}
 
-export const ASSIGNMENT_FLOW = ['assigned', 'accepted', 'on_the_way', 'arrived', 'collected', 'delivered'];
+/* ---------------- Assignment status flow ----------------
+   available -> (claim) -> accepted -> on_the_way -> arrived -> collected
+   -> delivering -> arrived_dropoff -> delivered (awaiting the organization
+   confirming handover) -> completed. `assigned` is the organization-assigned
+   entry point into the same flow; `cancelled`/`declined` are closed. */
+
+export const ASSIGNMENT_FLOW = [
+  'available',
+  'assigned',
+  'accepted',
+  'on_the_way',
+  'arrived',
+  'collected',
+  'delivering',
+  'arrived_dropoff',
+  'delivered',
+  'completed',
+];
 
 export const ASSIGNMENT_META = {
-  assigned: { label: 'Assigned', tone: 'amber', next: 'accepted', action: 'Accept task', done: 'Task accepted' },
-  pending: { label: 'Assigned', tone: 'amber', next: 'accepted', action: 'Accept task', done: 'Task accepted' },
-  accepted: { label: 'Accepted', tone: 'green', next: 'on_the_way', action: 'Start journey', done: 'Marked on the way' },
-  on_the_way: { label: 'On the way', tone: 'mint', next: 'arrived', action: 'I have arrived', done: 'Marked as arrived' },
-  arrived: { label: 'Arrived', tone: 'mint', next: 'collected', action: 'Food collected', done: 'Food marked collected' },
-  collected: { label: 'Collected', tone: 'dark', next: 'delivered', action: 'Mark delivered', done: 'Delivery confirmed' },
-  delivered: { label: 'Delivered', tone: 'dark', next: null, action: null, done: 'Delivered' },
-  completed: { label: 'Delivered', tone: 'dark', next: null, action: null, done: 'Delivered' },
+  available: { label: 'Available', tone: 'amber', next: 'accepted', action: 'Accept delivery', done: 'Delivery accepted' },
+  assigned: { label: 'Assigned', tone: 'amber', next: 'accepted', action: 'Accept delivery', done: 'Delivery accepted' },
+  pending: { label: 'Assigned', tone: 'amber', next: 'accepted', action: 'Accept delivery', done: 'Delivery accepted' },
+  accepted: { label: 'Accepted', tone: 'green', next: 'on_the_way', action: 'Start to pickup', done: 'On the way to pickup' },
+  on_the_way: { label: 'On the way to pickup', tone: 'mint', next: 'arrived', action: 'Arrived at pickup', done: 'Marked as arrived at pickup' },
+  arrived: { label: 'Arrived at pickup', tone: 'mint', next: 'collected', action: 'Food collected', done: 'Food marked collected' },
+  collected: { label: 'Collected', tone: 'dark', next: 'delivering', action: 'Start delivery', done: 'Delivery started' },
+  delivering: { label: 'Delivering', tone: 'mint', next: 'arrived_dropoff', action: 'Arrived at drop-off', done: 'Marked as arrived at drop-off' },
+  arrived_dropoff: {
+    label: 'Arrived at drop-off',
+    tone: 'mint',
+    next: 'delivered',
+    action: 'Mark delivered — awaiting organization confirmation',
+    done: 'Marked delivered. Waiting for the organization to confirm.',
+  },
+  delivered: { label: 'Awaiting confirmation', tone: 'amber', next: null, action: null, done: 'Awaiting confirmation' },
+  completed: { label: 'Completed', tone: 'dark', next: null, action: null, done: 'Completed' },
   cancelled: { label: 'Cancelled', tone: 'red', next: null, action: null, done: 'Cancelled' },
   declined: { label: 'Declined', tone: 'red', next: null, action: null, done: 'Declined' },
 };
+
+// A task a volunteer is actively working (excludes the open `available` pool
+// only in the sense that history/overview treat it as not-yet-closed; pages
+// that need the strict split filter on status themselves).
+export function isActiveTask(task) {
+  return !['delivered', 'completed', 'cancelled', 'declined'].includes(task?.status);
+}
+
+export const LIVE_STATUSES = ['assigned', 'accepted', 'on_the_way', 'arrived', 'collected', 'delivering', 'arrived_dropoff'];
+export const PRE_COLLECTED_STATUSES = ['assigned', 'accepted', 'on_the_way', 'arrived'];
+
+export function isLiveTask(task) {
+  return LIVE_STATUSES.includes(task?.status);
+}
 
 export function assignmentMeta(status) {
   return (
@@ -84,8 +150,24 @@ export function assignmentMeta(status) {
   );
 }
 
-export function isActiveTask(task) {
-  return !['delivered', 'completed', 'cancelled', 'declined'].includes(task?.status);
+export function normalizeIssue(raw = {}) {
+  return {
+    id: pick(raw, '_id', 'id'),
+    type: pick(raw, 'issueType', 'type') || 'other',
+    message: pick(raw, 'message', 'note', 'description') || '',
+    status: pick(raw, 'status') || (raw.resolvedAt ? 'resolved' : 'open'),
+    createdAt: pick(raw, 'createdAt', 'reportedAt', 'at'),
+    resolvedAt: pick(raw, 'resolvedAt'),
+    reportedBy: pick(raw, 'reportedByName', 'reportedBy.name', 'reporterName', 'byRole') || null,
+  };
+}
+
+export function openIssues(task) {
+  return (task?.issueReports || []).filter((issue) => !['resolved', 'closed'].includes(issue.status));
+}
+
+export function issueTypeLabel(type) {
+  return { pickup: 'Pickup issue', delivery: 'Delivery issue', other: 'Other issue' }[type] || 'Issue';
 }
 
 export function normalizeTask(raw = {}) {
@@ -94,14 +176,22 @@ export function normalizeTask(raw = {}) {
   const request = raw.request || assignment.request || {};
   const org = raw.organization || assignment.organization || request.organization || {};
   const donor = raw.donor || assignment.donor || request.donor || {};
+  const volunteer = raw.volunteer || assignment.volunteer || {};
   const status = pick(assignment, 'status') || pick(raw, 'status') || 'assigned';
   const quantity = pick(request, 'requestedQuantity', 'quantity') ?? pick(donation, 'quantity') ?? pick(assignment, 'quantity');
   const unit = pick(donation, 'quantityUnit', 'unit') || pick(assignment, 'quantityUnit', 'unit') || 'servings';
+  const estimatedDistanceKm = pick(assignment, 'estimatedDistanceKm') ?? pick(raw, 'estimatedDistanceKm');
+  const estimatedDurationMin = pick(assignment, 'estimatedDurationMin') ?? pick(raw, 'estimatedDurationMin');
   return {
     raw,
     id: pick(assignment, '_id', 'id', 'assignmentId') || pick(raw, '_id', 'id', 'assignmentId'),
-    requestId: pick(assignment, 'requestId', 'request._id') || pick(request, '_id', 'id'),
+    requestId:
+      pick(assignment, 'requestId', 'request._id', 'request.id') ||
+      pick(raw, 'requestId') ||
+      pick(request, '_id', 'id'),
     status,
+    statusLabel: pick(assignment, 'statusLabel') || pick(raw, 'statusLabel') || null,
+    source: pick(assignment, 'source') || pick(raw, 'source') || null,
     title: pick(donation, 'title') || pick(assignment, 'donationTitle', 'title') || 'Food donation pickup',
     category: pick(donation, 'category'),
     imageUrl: pick(donation, 'imageUrl', 'image'),
@@ -114,17 +204,34 @@ export function normalizeTask(raw = {}) {
       pick(org, 'address') || pick(assignment, 'dropAddress', 'deliveryAddress', 'dropoffAddress') || null,
     dropArea: pick(org, 'area') || pick(assignment, 'dropArea', 'deliveryArea') || null,
     orgName: pick(org, 'orgName', 'name') || pick(assignment, 'organizationName', 'orgName') || 'Welfare organization',
+    orgContactPerson: pick(org, 'contactPerson', 'contactName') || null,
     donorName: pick(donor, 'name') || pick(donation, 'donorName') || pick(assignment, 'donorName') || 'FoodBridge donor',
     contactName:
       pick(request, 'pickupContactName') || pick(donor, 'name') || pick(assignment, 'contactName') || null,
     contactPhone:
       pick(request, 'pickupContactPhone') || pick(donor, 'phone') || pick(assignment, 'contactPhone', 'donorPhone') || null,
     orgPhone: pick(org, 'phone') || pick(assignment, 'organizationPhone', 'orgPhone') || null,
+    volunteerName: pick(volunteer, 'name') || pick(assignment, 'volunteerName') || null,
+    volunteerPhone: pick(volunteer, 'phone') || pick(assignment, 'volunteerPhone') || null,
     windowStart: pick(donation, 'pickupWindowStart') || pick(assignment, 'pickupWindowStart', 'scheduledAt'),
     windowEnd: pick(donation, 'pickupWindowEnd') || pick(assignment, 'pickupWindowEnd', 'dueAt'),
+    deadline: pick(assignment, 'deadline', 'dueAt') || pick(raw, 'deadline') || null,
+    pickupInstructions:
+      pick(assignment, 'pickupInstructions') || pick(raw, 'pickupInstructions') || null,
+    deliveryInstructions:
+      pick(assignment, 'deliveryInstructions') || pick(raw, 'deliveryInstructions') || null,
+    estimatedDistanceKm: estimatedDistanceKm == null ? null : num(estimatedDistanceKm, NaN),
+    estimatedDurationMin: estimatedDurationMin == null ? null : num(estimatedDurationMin, NaN),
+    issueReports: asArray(assignment, ['issueReports', 'issues']).length
+      ? asArray(assignment, ['issueReports', 'issues']).map(normalizeIssue)
+      : asArray(raw, ['issueReports', 'issues']).map(normalizeIssue),
+    handoverConfirmedAt: pick(assignment, 'handoverConfirmedAt') || pick(raw, 'handoverConfirmedAt') || null,
+    pickupCoords: validCoords(pick(assignment, 'pickupCoords') || pick(raw, 'pickupCoords')),
+    dropoffCoords: validCoords(pick(assignment, 'dropoffCoords') || pick(raw, 'dropoffCoords')),
+    history: Array.isArray(assignment.history) ? assignment.history : Array.isArray(raw.history) ? raw.history : [],
     notes:
-      pick(assignment, 'notes', 'instructions') ||
       pick(donation, 'specialInstructions') ||
+      pick(assignment, 'notes', 'instructions') ||
       pick(request, 'collectionNotes') ||
       null,
     assignedAt: pick(assignment, 'assignedAt', 'createdAt') || pick(raw, 'createdAt'),
@@ -132,35 +239,176 @@ export function normalizeTask(raw = {}) {
   };
 }
 
+// Condensed 5-stage progress; the badge carries the exact stage.
+const STEP_LABELS = ['Accepted', 'Collected', 'Delivering', 'Delivered', 'Completed'];
+const STEP_INDEX = {
+  available: 0,
+  assigned: 0,
+  pending: 0,
+  accepted: 1,
+  on_the_way: 1,
+  arrived: 1,
+  collected: 2,
+  delivering: 3,
+  arrived_dropoff: 3,
+  delivered: 4,
+  completed: 5,
+};
+
 export function taskSteps(status) {
-  const labels = ['Assigned', 'Accepted', 'On the way', 'Arrived', 'Collected', 'Delivered'];
-  const canonical = status === 'pending' ? 'assigned' : status === 'completed' ? 'delivered' : status;
-  const index = ASSIGNMENT_FLOW.indexOf(canonical);
-  if (index === -1) {
-    return labels.map((label) => ({ label, state: 'bad' }));
+  const index = STEP_INDEX[status];
+  if (index === undefined) {
+    return STEP_LABELS.map((label) => ({ label, state: 'bad' }));
   }
-  return labels.map((label, i) => ({
+  return STEP_LABELS.map((label, i) => ({
     label,
-    state: i < index || canonical === 'delivered' ? 'done' : i === index ? 'current' : 'todo',
+    state: i < index ? 'done' : i === index ? 'current' : 'todo',
   }));
 }
 
-export function OpsBadge({ status, className }) {
+export function OpsBadge({ status, label, className }) {
   const meta = assignmentMeta(status);
+  const text = ASSIGNMENT_META[status] ? meta.label : label || meta.label;
   return (
     <Badge tone={meta.tone} className={cn('capitalize', className)}>
-      {meta.label}
+      {text}
     </Badge>
   );
 }
 
-export function TaskCard({ task, busyId, onAdvance, showAction = true }) {
+export function formatEstimate(task) {
+  const parts = [];
+  if (Number.isFinite(task?.estimatedDistanceKm)) {
+    parts.push(
+      task.estimatedDistanceKm < 1
+        ? `${Math.round(task.estimatedDistanceKm * 1000)} m`
+        : `${task.estimatedDistanceKm.toFixed(1)} km`
+    );
+  }
+  if (Number.isFinite(task?.estimatedDurationMin) && task.estimatedDurationMin > 0) {
+    const mins = Math.round(task.estimatedDurationMin);
+    parts.push(mins >= 60 ? `about ${Math.floor(mins / 60)} hr ${mins % 60 ? `${mins % 60} min` : ''}`.trim() : `about ${mins} min`);
+  }
+  return parts.join(' · ');
+}
+
+function directionsUrl(coords) {
+  return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}`;
+}
+
+const ACTION_COPY = {
+  claim: { title: 'Delivery accepted', fallback: 'This delivery is now yours. Start to the pickup when you are ready.', error: 'Could not accept this delivery' },
+  reject: { title: 'Delivery rejected', fallback: 'This delivery was removed from your available list.', error: 'Could not reject this delivery' },
+  release: { title: 'Task released', fallback: 'The task is available for another volunteer.', error: 'Could not release this task' },
+  issue: { title: 'Issue reported', fallback: 'The organization and admin team can see your report.', error: 'Could not report the issue' },
+};
+
+// Default action runner used when a page does not pass onAction: performs the
+// PATCH itself with toast feedback, then notifies via onChanged.
+async function runTaskAction(task, action, payload, toast, onChanged) {
+  const copy = ACTION_COPY[action] || { title: 'Task updated', fallback: '', error: 'Could not update this task' };
+  try {
+    const res = await apiFetch('/api/volunteer/tasks', {
+      method: 'PATCH',
+      body: { assignmentId: task.id, action, ...(payload || {}) },
+    });
+    toast.success(copy.title, res.message || copy.fallback);
+    await onChanged?.({ silent: true });
+    return true;
+  } catch (err) {
+    toast.error(copy.error, err.message);
+    return false;
+  }
+}
+
+export function TaskCard({ task, busyId, onAdvance, onAction, onChanged, showAction = true }) {
+  const toast = useToast();
   const meta = assignmentMeta(task.status);
-  const busy = busyId === task.id;
+  const [mapOpen, setMapOpen] = useState(false);
+  const [code, setCode] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [localBusy, setLocalBusy] = useState('');
+  const [confirmRelease, setConfirmRelease] = useState(false);
+  const [issueOpen, setIssueOpen] = useState(false);
+  const [issueType, setIssueType] = useState(task.status === 'delivering' || task.status === 'arrived_dropoff' ? 'delivery' : 'pickup');
+  const [issueMessage, setIssueMessage] = useState('');
+
+  const busyAction =
+    localBusy ||
+    (busyId && String(busyId).startsWith(`${task.id}:`) ? String(busyId).slice(String(task.id).length + 1) : '');
+  const advancing = busyId === task.id || busyAction === 'claim';
+  const anyBusy = Boolean(busyId) || Boolean(localBusy) || verifying;
+  const live = isLiveTask(task);
+  const canRelease = PRE_COLLECTED_STATUSES.includes(task.status);
+  const canReport = live || task.status === 'delivered';
+  const hasCoords = Boolean(task.pickupCoords || task.dropoffCoords);
+  const estimate = formatEstimate(task);
+  const open = openIssues(task);
+  const deadlinePast = task.deadline && new Date(task.deadline).getTime() < Date.now() && live;
   const windowText =
     task.windowStart || task.windowEnd
       ? `${task.windowStart ? formatShortDateTime(task.windowStart) : ''}${task.windowEnd ? ` – ${formatShortDateTime(task.windowEnd)}` : ''}`
       : 'Window shared by the organization';
+
+  async function act(action, payload) {
+    if (onAction) return onAction(task, action, payload);
+    setLocalBusy(action);
+    try {
+      return await runTaskAction(task, action, payload, toast, onChanged);
+    } finally {
+      setLocalBusy('');
+    }
+  }
+
+  async function verifyCode(event) {
+    event.preventDefault();
+    const trimmed = code.trim();
+    if (!trimmed) {
+      toast.error('Enter the pickup code', 'Ask the donor for the 6-digit pickup code, then tap Verify code.');
+      return;
+    }
+    if (!task.requestId) {
+      toast.error('Pickup reference missing', 'Refresh your tasks and try again. If it still fails, report an issue on this task.');
+      return;
+    }
+    setVerifying(true);
+    try {
+      const res = await apiFetch('/api/pickups/verify', {
+        method: 'POST',
+        body: { requestId: task.requestId, code: trimmed },
+      });
+      toast.success('Pickup code verified', res.message || 'Now tap "Food collected" to confirm you have the food.');
+      setCode('');
+      await onChanged?.({ silent: true });
+    } catch (err) {
+      toast.error('Code not verified', err.message);
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function submitIssue(event) {
+    event.preventDefault();
+    const message = issueMessage.trim();
+    if (!message) {
+      toast.error('Describe the issue', 'Write a short message so the organization knows what happened.');
+      return;
+    }
+    const ok = await act('issue', { issueType, message });
+    if (ok !== false) {
+      setIssueMessage('');
+      setIssueOpen(false);
+    }
+  }
+
+  const instructions = [
+    task.pickupInstructions ? { label: 'Pickup instructions', text: task.pickupInstructions } : null,
+    task.deliveryInstructions ? { label: 'Delivery instructions', text: task.deliveryInstructions } : null,
+    task.notes && task.notes !== task.pickupInstructions && task.notes !== task.deliveryInstructions
+      ? { label: 'Donor instructions', text: task.notes }
+      : null,
+  ].filter(Boolean);
+
   return (
     <article className="card overflow-hidden transition hover:shadow-lift">
       <div className="flex flex-col gap-5 p-5 sm:p-6 lg:flex-row lg:items-start">
@@ -173,11 +421,40 @@ export function TaskCard({ task, busyId, onAdvance, showAction = true }) {
               <h3 className="font-display text-[18px] font-bold text-ink">{task.title}</h3>
               <p className="mt-0.5 text-xs text-muted">
                 {task.quantity != null ? `${formatQuantity(task.quantity, unitLabel(task.unit))} · ` : ''}
-                {task.assignedAt ? `Assigned ${relativeTime(task.assignedAt)}` : 'Volunteer pickup task'}
+                {task.status === 'available'
+                  ? 'Open delivery — accept it to see the exact pickup address'
+                  : task.assignedAt
+                    ? `Assigned ${relativeTime(task.assignedAt)}`
+                    : 'Volunteer pickup task'}
               </p>
             </div>
-            <OpsBadge status={task.status} />
+            <OpsBadge status={task.status} label={task.statusLabel} />
           </div>
+
+          {(task.deadline || estimate) && showAction ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {task.deadline ? (
+                <span
+                  className={cn(
+                    'inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold',
+                    deadlinePast
+                      ? 'border-mutedred/40 bg-[#FBEAE7] text-[#B23A2E]'
+                      : 'border-emerald-100 bg-mint/70 text-softemerald'
+                  )}
+                >
+                  <Icon icon={faClock} className="h-3.5 w-3.5" />
+                  {deadlinePast ? 'Deadline passed' : 'Deliver by'} {formatShortDateTime(task.deadline)}
+                  {!deadlinePast && timeUntil(task.deadline) ? ` · ${timeUntil(task.deadline)}` : ''}
+                </span>
+              ) : null}
+              {estimate ? (
+                <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-line bg-canvas px-3 py-1 text-xs font-bold text-ink">
+                  <Icon icon={faRoute} className="h-3.5 w-3.5 text-emerald" />
+                  {estimate} <span className="font-medium text-muted">(estimate)</span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
 
           <ProgressSteps steps={taskSteps(task.status)} className="mt-4" />
 
@@ -185,55 +462,331 @@ export function TaskCard({ task, busyId, onAdvance, showAction = true }) {
             <InfoTile
               icon={faLocationDot}
               label="Collect from"
-              value={task.pickupAddress || `${task.pickupArea}, Karachi`}
+              value={
+                task.pickupAddress ||
+                (task.status === 'available'
+                  ? `${task.pickupArea}, Karachi (exact address after you accept)`
+                  : `${task.pickupArea}, Karachi`)
+              }
               sub={task.donorName ? `Donor: ${task.donorName}` : null}
             />
             <InfoTile
               icon={faBuilding}
               label="Deliver to"
               value={task.orgName}
-              sub={task.dropAddress || (task.dropArea ? `${task.dropArea}, Karachi` : 'Address shared by the organization')}
+              sub={
+                [task.dropAddress || (task.dropArea ? `${task.dropArea}, Karachi` : 'Address shared by the organization'),
+                 task.orgContactPerson ? `Contact: ${task.orgContactPerson}` : null]
+                  .filter(Boolean)
+                  .join(' · ')
+              }
             />
             <InfoTile icon={faCalendarCheck} label="Pickup window" value={windowText} />
             <InfoTile
               icon={faPhone}
               label="Contact"
-              value={task.contactName || task.orgName}
-              sub={task.contactPhone || task.orgPhone || 'Phone shared after assignment'}
+              value={task.contactPhone ? task.contactName || task.donorName : task.orgContactPerson || task.orgName}
+              sub={
+                task.contactPhone ||
+                task.orgPhone ||
+                (task.status === 'available' ? 'Phone shared after you accept' : 'Phone shared after assignment')
+              }
             />
           </div>
 
-          {task.notes ? (
-            <p className="mt-4 rounded-2xl border border-line bg-canvas px-4 py-3 text-[13px] leading-relaxed text-muted">
-              <span className="font-semibold text-ink">Instructions: </span>
-              {task.notes}
+          {instructions.map((item) => (
+            <p key={item.label} className="mt-3 rounded-2xl border border-line bg-canvas px-4 py-3 text-[13px] leading-relaxed text-muted">
+              <span className="font-semibold text-ink">{item.label}: </span>
+              {item.text}
             </p>
+          ))}
+
+          {open.length ? (
+            <div className="mt-3 rounded-2xl border border-amberbrand/40 bg-[#FBF3E2] px-4 py-3" role="status">
+              <p className="flex items-center gap-1.5 text-[13px] font-bold text-[#96690F]">
+                <Icon icon={faTriangleExclamation} className="h-3.5 w-3.5" />
+                {open.length} open issue{open.length === 1 ? '' : 's'} on this task
+              </p>
+              <ul className="mt-1.5 space-y-1 text-[13px] leading-relaxed text-muted">
+                {open.map((issue, i) => (
+                  <li key={issue.id || i}>
+                    <span className="font-semibold text-ink">{issueTypeLabel(issue.type)}: </span>
+                    {issue.message}
+                    {issue.createdAt ? <span className="text-xs"> · {relativeTime(issue.createdAt)}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {task.status === 'delivered' ? (
+            <p className="mt-3 flex items-start gap-2 rounded-2xl border border-emerald-100 bg-mint/60 px-4 py-3 text-[13px] leading-relaxed text-softemerald" role="status">
+              <Icon icon={faClock} className="mt-0.5 h-4 w-4 shrink-0" />
+              You marked this delivered. The organization still needs to confirm handover before the task is completed.
+            </p>
+          ) : null}
+          {task.status === 'completed' && task.handoverConfirmedAt ? (
+            <p className="mt-3 flex items-start gap-2 rounded-2xl border border-emerald-100 bg-mint/60 px-4 py-3 text-[13px] leading-relaxed text-softemerald" role="status">
+              <Icon icon={faCircleCheck} className="mt-0.5 h-4 w-4 shrink-0" />
+              Handover confirmed by the organization {relativeTime(task.handoverConfirmedAt)}. Thank you.
+            </p>
+          ) : null}
+
+          {showAction && hasCoords ? (
+            <div className="mt-4">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 px-4"
+                  aria-expanded={mapOpen}
+                  onClick={() => setMapOpen((v) => !v)}
+                >
+                  <Icon icon={faMap} className="h-4 w-4" />
+                  {mapOpen ? 'Hide route map' : 'Show route map'}
+                </Button>
+                {task.pickupCoords ? (
+                  <a
+                    href={directionsUrl(task.pickupCoords)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                  >
+                    <Icon icon={faLocationDot} className="h-4 w-4 text-emerald" />
+                    Directions to pickup
+                  </a>
+                ) : null}
+                {task.dropoffCoords ? (
+                  <a
+                    href={directionsUrl(task.dropoffCoords)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-graphite px-4 text-[13px] font-semibold text-ivory transition hover:border-gold/50 hover:text-gold"
+                  >
+                    <Icon icon={faBuilding} className="h-4 w-4 text-emerald" />
+                    Directions to drop-off
+                  </a>
+                ) : null}
+              </div>
+              {mapOpen ? (
+                <div className="mt-3">
+                  <PickupRouteMap
+                    pickup={task.pickupCoords}
+                    pickupLabel={task.pickupAddress ? `Pickup: ${task.pickupAddress}` : `Pickup area: ${task.pickupArea}`}
+                    destination={task.dropoffCoords}
+                    destinationLabel={`Drop-off: ${task.orgName}${task.dropArea ? `, ${task.dropArea}` : ''}`}
+                    height={280}
+                    privacyNote={task.pickupAddress ? '' : undefined}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {showAction && task.status === 'arrived' ? (
+            <form onSubmit={verifyCode} className="mt-4 rounded-2xl border border-emerald-100 bg-mint/50 px-4 py-4">
+              <label htmlFor={`pickup-code-${task.id}`} className="flex items-center gap-2 text-sm font-bold text-ink">
+                <Icon icon={faKey} className="h-4 w-4 text-emerald" />
+                Verify the pickup code
+              </label>
+              <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                Ask the donor for the 6-digit code and verify it here. You can mark the food collected only after the code is verified.
+              </p>
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <input
+                  id={`pickup-code-${task.id}`}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="6-digit code"
+                  disabled={verifying}
+                  className="num min-h-11 flex-1 rounded-xl border border-line bg-graphite px-4 text-base font-bold tracking-[0.3em] text-ink outline-none transition placeholder:font-medium placeholder:tracking-normal placeholder:text-muted/70 focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
+                />
+                <Button type="submit" size="sm" className="min-h-11 px-5" loading={verifying} disabled={verifying || code.trim().length === 0}>
+                  {verifying ? 'Verifying…' : 'Verify code'}
+                </Button>
+              </div>
+            </form>
           ) : null}
         </div>
       </div>
 
       {showAction ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-soft/60 px-5 py-4 sm:px-6">
-          <p className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-muted">
-            <Icon icon={task.status === 'delivered' || task.status === 'completed' ? faCircleCheck : faTruckFast} className="h-4 w-4 shrink-0 text-emerald" />
-            {meta.next
-              ? 'Update the status at each step so the organization can follow your progress.'
-              : task.status === 'cancelled' || task.status === 'declined'
-                ? 'This task is closed.'
-                : 'Delivery confirmed. Thank you for helping.'}
-          </p>
-          {meta.next && onAdvance ? (
-            <Button
-              size="sm"
-              className="min-h-11 px-5"
-              loading={busy}
-              disabled={Boolean(busyId)}
-              aria-busy={busy}
-              onClick={() => onAdvance(task)}
-            >
-              {!busy ? <Icon icon={faTruckFast} className="h-4 w-4" /> : null}
-              {busy ? 'Updating…' : meta.action}
-            </Button>
+        <div className="border-t border-line bg-soft/60 px-5 py-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="flex min-w-0 flex-1 items-center gap-2 text-[13px] font-medium text-muted">
+              <Icon
+                icon={task.status === 'completed' ? faCircleCheck : faTruckFast}
+                className="h-4 w-4 shrink-0 text-emerald"
+              />
+              {meta.next
+                ? 'Update the status at each step so the organization can follow your progress.'
+                : task.status === 'cancelled' || task.status === 'declined'
+                  ? 'This task is closed.'
+                  : task.status === 'delivered'
+                    ? 'Waiting for the organization to confirm handover.'
+                    : 'Delivery completed. Thank you for helping.'}
+            </p>
+            {meta.next && (onAdvance || task.status === 'available') ? (
+              <Button
+                size="sm"
+                className="h-auto min-h-11 whitespace-normal px-5 py-2 text-center leading-snug"
+                loading={advancing}
+                disabled={anyBusy}
+                aria-busy={advancing}
+                onClick={() => (onAdvance ? onAdvance(task) : act('claim'))}
+              >
+                {!advancing ? <Icon icon={faTruckFast} className="h-4 w-4 shrink-0" /> : null}
+                {advancing ? 'Updating…' : meta.action}
+              </Button>
+            ) : null}
+          </div>
+
+          {(task.status === 'available' || canRelease || canReport) && !confirmRelease && !issueOpen ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {task.status === 'available' ? (
+                <Button
+                  variant="dangerSoft"
+                  size="sm"
+                  className="min-h-11 px-4"
+                  loading={busyAction === 'reject'}
+                  disabled={anyBusy}
+                  onClick={() => act('reject')}
+                >
+                  {busyAction === 'reject' ? 'Rejecting…' : 'Reject'}
+                </Button>
+              ) : null}
+              {canRelease ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 px-4"
+                  disabled={anyBusy}
+                  onClick={() => setConfirmRelease(true)}
+                >
+                  Release task
+                </Button>
+              ) : null}
+              {canReport ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 px-4"
+                  disabled={anyBusy}
+                  aria-expanded={issueOpen}
+                  onClick={() => setIssueOpen(true)}
+                >
+                  <Icon icon={faFlag} className="h-4 w-4" />
+                  Report issue
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {confirmRelease ? (
+            <div className="mt-3 rounded-2xl border border-amberbrand/40 bg-[#FBF3E2] px-4 py-3" role="alert">
+              <p className="text-[13px] font-semibold leading-relaxed text-ink">
+                Release this task? It will go back to the available list for another volunteer.
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <Button
+                  variant="dangerSoft"
+                  size="sm"
+                  className="min-h-11 px-4"
+                  loading={busyAction === 'release'}
+                  disabled={anyBusy}
+                  onClick={async () => {
+                    const ok = await act('release');
+                    if (ok !== false) setConfirmRelease(false);
+                  }}
+                >
+                  {busyAction === 'release' ? 'Releasing…' : 'Yes, release task'}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 px-4"
+                  disabled={anyBusy}
+                  onClick={() => setConfirmRelease(false)}
+                >
+                  Keep task
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {issueOpen ? (
+            <form onSubmit={submitIssue} className="mt-3 rounded-2xl border border-line bg-graphite px-4 py-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-2 text-sm font-bold text-ink">
+                  <Icon icon={faFlag} className="h-4 w-4 text-emerald" />
+                  Report an issue
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setIssueOpen(false)}
+                  disabled={anyBusy}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-50"
+                  aria-label="Close issue form"
+                >
+                  <Icon icon={faXmark} className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-[180px_1fr]">
+                <div>
+                  <label htmlFor={`issue-type-${task.id}`} className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-muted">
+                    Issue type
+                  </label>
+                  <select
+                    id={`issue-type-${task.id}`}
+                    value={issueType}
+                    onChange={(e) => setIssueType(e.target.value)}
+                    disabled={anyBusy}
+                    className="min-h-11 w-full rounded-xl border border-line bg-graphite px-3 text-sm font-medium text-ink outline-none transition focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
+                  >
+                    <option value="pickup">Pickup issue</option>
+                    <option value="delivery">Delivery issue</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor={`issue-message-${task.id}`} className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-muted">
+                    What happened?
+                  </label>
+                  <textarea
+                    id={`issue-message-${task.id}`}
+                    value={issueMessage}
+                    onChange={(e) => setIssueMessage(e.target.value)}
+                    rows={3}
+                    maxLength={500}
+                    placeholder="Example: Donor is not answering the phone."
+                    disabled={anyBusy}
+                    className="w-full rounded-xl border border-line bg-graphite px-3 py-2.5 text-sm text-ink outline-none transition placeholder:text-muted/70 focus:border-emerald focus:ring-4 focus:ring-emerald/10 disabled:opacity-60"
+                  />
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="min-h-11 px-5"
+                  loading={busyAction === 'issue'}
+                  disabled={anyBusy || !issueMessage.trim()}
+                >
+                  {busyAction === 'issue' ? 'Sending…' : 'Send report'}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 px-4"
+                  disabled={anyBusy}
+                  onClick={() => setIssueOpen(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
           ) : null}
         </div>
       ) : null}
@@ -417,14 +970,33 @@ export function DistributionCard({ record, showOrg = false }) {
 }
 
 
-/* Advance one assignment to its next status with loading + toast feedback.
-   Contract: PATCH /api/volunteer/tasks { assignmentId, status }. */
+/* Advance one assignment to its next status, or run a named action
+   (claim / reject / release / issue), with loading + toast feedback.
+   Contract: PATCH /api/volunteer/tasks { assignmentId, status } or
+   { assignmentId, action, issueType?, message? }. A 409 (for example
+   marking collected before the pickup code is verified) surfaces its
+   server message in the error toast. */
 export function useTaskAdvance(reload) {
   const toast = useToast();
   const [busyId, setBusyId] = useState('');
+
+  async function act(task, action, payload) {
+    if (busyId) return false;
+    setBusyId(`${task.id}:${action}`);
+    try {
+      return await runTaskAction(task, action, payload, toast, reload);
+    } finally {
+      setBusyId('');
+    }
+  }
+
   async function advance(task) {
     const meta = assignmentMeta(task.status);
     if (!meta.next || busyId) return;
+    if (task.status === 'available') {
+      await act(task, 'claim');
+      return;
+    }
     setBusyId(task.id);
     try {
       const res = await apiFetch('/api/volunteer/tasks', {
@@ -439,5 +1011,5 @@ export function useTaskAdvance(reload) {
       setBusyId('');
     }
   }
-  return { busyId, advance };
+  return { busyId, advance, act };
 }

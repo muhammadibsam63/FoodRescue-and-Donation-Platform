@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import {
   faBookOpen,
   faCalendarCheck,
@@ -7,8 +8,11 @@ import {
   faHandHoldingHeart,
   faLocationDot,
   faPhone,
+  faCircleCheck,
   faQrcode,
+  faRotateRight,
   faShieldHalved,
+  faTriangleExclamation,
   faTruckFast,
   faUser,
 } from '@fortawesome/free-solid-svg-icons';
@@ -25,7 +29,16 @@ import EmptyState from '@/components/ui/EmptyState';
 import FoodImage from '@/components/ui/FoodImage';
 import { TableSkeleton } from '@/components/ui/Skeleton';
 import AssignVolunteer from '@/components/welfare/AssignVolunteer';
-import { asArray } from '@/components/volunteer/ops';
+import {
+  OpsBadge,
+  asArray,
+  issueTypeLabel,
+  normalizeTask,
+  openIssues,
+  taskSteps,
+} from '@/components/volunteer/ops';
+import { apiFetch } from '@/utils/api';
+import { useToast } from '@/components/ui/Toast';
 
 function stepsFor(d) {
   const ready = ['ready_for_pickup', 'picked_up', 'completed'].includes(d?.status);
@@ -37,6 +50,167 @@ function stepsFor(d) {
     { label: 'Pickup verified', state: pickedUp ? 'done' : ready ? 'current' : 'todo' },
     { label: 'Distribution recorded', state: completed ? 'done' : pickedUp ? 'current' : 'todo' },
   ];
+}
+
+
+// Volunteer delivery tracking for this organization: who is carrying each
+// accepted donation, what stage it is at, any open issues, and the handover
+// confirmation once the volunteer marks it delivered.
+function VolunteerDeliveriesSection() {
+  const toast = useToast();
+  const { data, loading, error, reload } = useFetch('/api/welfare/assignments');
+  const [busyId, setBusyId] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const assignments = asArray(data, ['assignments', 'deliveries', 'tasks']).map(normalizeTask);
+
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await reload({ silent: true });
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function confirmHandover(task) {
+    if (busyId) return;
+    setBusyId(task.id);
+    try {
+      const res = await apiFetch('/api/welfare/assignments', {
+        method: 'PATCH',
+        body: { assignmentId: task.id, action: 'confirm_handover' },
+      });
+      toast.success('Handover confirmed', res.message || `"${task.title}" is now completed. Thank you.`);
+      await reload({ silent: true });
+    } catch (err) {
+      toast.error('Could not confirm handover', err.message);
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  return (
+    <section aria-label="Volunteer deliveries" className="mb-8">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-lg font-bold text-ink">Volunteer deliveries</h2>
+          <p className="mt-0.5 text-[13px] text-muted">
+            Follow each volunteer pickup and confirm handover when the food reaches you.
+          </p>
+        </div>
+        <Button variant="outline" size="sm" className="min-h-11" onClick={refresh} loading={refreshing} disabled={refreshing}>
+          {!refreshing ? <Icon icon={faRotateRight} className="h-4 w-4" /> : null}
+          {refreshing ? 'Refreshing…' : 'Refresh'}
+        </Button>
+      </div>
+
+      {loading && !data ? (
+        <TableSkeleton rows={2} cols={3} />
+      ) : error && !data ? (
+        <ErrorCard message={error} onRetry={() => reload()} />
+      ) : assignments.length === 0 ? (
+        <div className="card px-5 py-6 text-center sm:px-6" role="status">
+          <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-mint text-softemerald">
+            <Icon icon={faTruckFast} className="h-5 w-5" />
+          </span>
+          <p className="mt-3 text-sm font-semibold text-ink">No volunteer deliveries yet</p>
+          <p className="mx-auto mt-1 max-w-md text-[13px] leading-relaxed text-muted">
+            When a volunteer accepts or is assigned one of your accepted donations, the delivery stage appears here.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {error ? (
+            <p className="rounded-2xl border border-mutedred/40 bg-[#FBEAE7] px-4 py-3 text-sm font-medium text-[#B23A2E]" role="alert">
+              Could not refresh deliveries: {error} Showing the last loaded list.
+            </p>
+          ) : null}
+          {assignments.map((task) => {
+            const issues = openIssues(task);
+            const busy = busyId === task.id;
+            return (
+              <article key={task.id} className="card overflow-hidden transition hover:shadow-lift">
+                <div className="p-5 sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="font-display text-[17px] font-bold text-ink">{task.title}</h3>
+                      <p className="mt-0.5 text-xs text-muted">
+                        {task.quantity != null ? `${formatQuantity(task.quantity, unitLabel(task.unit))} · ` : ''}
+                        From {task.donorName}
+                        {task.pickupArea ? ` · ${task.pickupArea}` : ''}
+                      </p>
+                    </div>
+                    <OpsBadge status={task.status} label={task.statusLabel} />
+                  </div>
+
+                  <ProgressSteps steps={taskSteps(task.status)} className="mt-4" />
+
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <InfoTile
+                      icon={faUser}
+                      label="Volunteer"
+                      value={task.volunteerName || (task.status === 'available' ? 'Waiting for a volunteer' : 'Volunteer assigned')}
+                      sub={task.volunteerPhone || (task.status === 'available' ? 'No volunteer has accepted this delivery yet.' : 'Phone not shared on this profile.')}
+                    />
+                    <InfoTile
+                      icon={faClock}
+                      label="Delivery deadline"
+                      value={task.deadline ? formatShortDateTime(task.deadline) : 'No deadline set'}
+                      sub={task.deadline ? timeUntil(task.deadline) : null}
+                    />
+                  </div>
+
+                  {issues.length ? (
+                    <div className="mt-4 rounded-2xl border border-amberbrand/40 bg-[#FBF3E2] px-4 py-3" role="alert">
+                      <p className="flex items-center gap-1.5 text-[13px] font-bold text-[#96690F]">
+                        <Icon icon={faTriangleExclamation} className="h-3.5 w-3.5" />
+                        {issues.length} open issue{issues.length === 1 ? '' : 's'} reported
+                      </p>
+                      <ul className="mt-1.5 space-y-1 text-[13px] leading-relaxed text-muted">
+                        {issues.map((issue, i) => (
+                          <li key={issue.id || i}>
+                            <span className="font-semibold text-ink">{issueTypeLabel(issue.type)}: </span>
+                            {issue.message}
+                            {issue.createdAt ? <span className="text-xs"> · {relativeTime(issue.createdAt)}</span> : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {task.status === 'completed' && task.handoverConfirmedAt ? (
+                    <p className="mt-4 flex items-start gap-2 rounded-2xl border border-emerald-100 bg-mint/60 px-4 py-3 text-[13px] leading-relaxed text-softemerald" role="status">
+                      <Icon icon={faCircleCheck} className="mt-0.5 h-4 w-4 shrink-0" />
+                      Handover confirmed {relativeTime(task.handoverConfirmedAt)}. This delivery is completed.
+                    </p>
+                  ) : null}
+                </div>
+
+                {task.status === 'delivered' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-soft/60 px-5 py-4 sm:px-6">
+                    <p className="min-w-0 flex-1 text-[13px] font-medium leading-relaxed text-muted">
+                      The volunteer marked this delivered. Confirm only after your team has received the food.
+                    </p>
+                    <Button
+                      size="sm"
+                      className="min-h-11 px-5"
+                      loading={busy}
+                      disabled={Boolean(busyId)}
+                      aria-busy={busy}
+                      onClick={() => confirmHandover(task)}
+                    >
+                      {!busy ? <Icon icon={faCircleCheck} className="h-4 w-4" /> : null}
+                      {busy ? 'Confirming…' : 'Confirm handover'}
+                    </Button>
+                  </div>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export default function WelfareAcceptedPage() {
@@ -57,6 +231,8 @@ export default function WelfareAcceptedPage() {
           Pickup management
         </Button>
       </PageHeader>
+
+      <VolunteerDeliveriesSection />
 
       {loading ? (
         <TableSkeleton rows={3} cols={3} />
