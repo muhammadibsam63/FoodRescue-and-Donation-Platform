@@ -335,6 +335,15 @@ async function completeDistribution(req, user, request) {
   const data = parsed.data;
   const now = new Date();
 
+  if (request.status === 'completed') {
+    // Recording the full distribution already completes the donation;
+    // completing again is a safe no-op, not an error.
+    return ok({
+      request: serialize(request),
+      alreadyCompleted: true,
+      message: 'Distribution was already recorded. This donation is complete.',
+    });
+  }
   if (request.status !== 'approved') {
     return fail('Only picked-up donations can be marked as distributed.', 409);
   }
