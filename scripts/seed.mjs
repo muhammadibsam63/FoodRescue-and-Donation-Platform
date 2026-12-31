@@ -56,7 +56,7 @@ async function main() {
   }
   console.log('\nFOODBRIDGE sample data loader');
   console.log('----------------------------------------');
-  await connectDB();
+  await connectDB({ awaitBootstrap: true });
   console.log('Connected to MongoDB. Clearing existing FoodBridge collections…');
 
   await Promise.all([

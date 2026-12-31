@@ -71,7 +71,7 @@ export default function AiAssistant() {
     setMessages((items) => [...items, { role: 'user', content }]);
     setSending(true);
     try {
-      const data = await apiFetch('/api/ai/chat', { method: 'POST', body: { message: content, conversationId: conversationId || undefined } });
+      const data = await apiFetch('/api/ai/chat', { method: 'POST', timeoutMs: 60000, body: { message: content, conversationId: conversationId || undefined } });
       if (data.conversationId) setConversationId(data.conversationId);
       if (data.guest) setGuest(true);
       setMessages((items) => [...items, { role: 'assistant', content: data.reply }]);

@@ -333,8 +333,10 @@ export default function RegisterFlow({ initialType = null }) {
         router.replace(`/verify-email?email=${encodeURIComponent(data.email || payload.email || '')}`);
         return;
       }
-      router.replace(data.redirectTo || (isWelfare ? '/welfare' : isVolunteer ? '/volunteer' : '/donor'));
-      router.refresh();
+      // Hard navigation into the dashboard (same stale-router-cache
+      // avoidance as login); the verify-email branch above stays a
+      // client transition so its toast survives.
+      window.location.assign(data.redirectTo || (isWelfare ? '/welfare' : isVolunteer ? '/volunteer' : '/donor'));
     } catch (err) {
       if (err.fields) {
         const entries = Object.entries(err.fields);

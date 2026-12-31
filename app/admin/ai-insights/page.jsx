@@ -80,7 +80,7 @@ export default function AdminAiInsightsPage() {
     setGenerating(true);
     setGenError('');
     try {
-      const res = await apiFetch('/api/ai/insights', { method: 'POST' });
+      const res = await apiFetch('/api/ai/insights', { method: 'POST', timeoutMs: 60000 });
       setFresh({ insights: res.insights, generatedAt: res.generatedAt });
       toast.success('AI insights generated', 'The analysis is based on the verified statistics on this page.');
     } catch (err) {

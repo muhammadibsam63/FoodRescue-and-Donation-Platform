@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.5.0 — 2026-12-31 (login/demo speed fix)
+- Demo one-tap login is now a fast path: the public demo accounts are
+  env-synced, so an exact timing-safe env match (`lib/demoLogin.js`)
+  skips the bcryptjs cost-12 compare; status/email-verification checks
+  still run, repeat warm logins reuse a 60s in-process demo-user cache,
+  and non-demo logins keep full bcrypt. Login bookkeeping
+  (`lastLoginAt`, audit log, failed-login audit) moved to `after()` so
+  the response returns as soon as the session cookie is set.
+- "Login only works after reload" fixed: the login page no longer
+  prefetches dashboards before auth (the prefetched redirect/RSC could
+  be replayed from the router cache after login) and post-login /
+  post-logout navigation is a hard `window.location` navigation that
+  bypasses the router cache; dashboard `loading.jsx` skeletons show
+  immediately. The background session check no longer blocks or
+  relabels the sign-in button, and the 120ms artificial demo fill
+  delay is gone.
+- Cold starts: demo bootstrap (env sync / demo seed) runs in the
+  background instead of blocking the first request of every instance —
+  only demo-account logins and `/api/health` await it; the synced check
+  is a single query (fingerprint now stamped after profiles exist).
+  Mongoose pool tuned for serverless (max 5 / min 1, 5s server
+  selection, 30s socket timeout, IPv4).
+- `getCurrentUser` memoized per token for 20s (suspension/password
+  changes can lag up to 20s on a warm instance; logout evicts).
+  Badges API: all counts in one parallel round-trip, private 15s
+  HTTP cache, shell polling 60s and paused when the tab is hidden;
+  platform settings memoized 60s.
+- No request can spin forever: `apiFetch` timeouts (login 15s, default
+  30s, AI 60s), upload XHR 60s, `useFetch` 30s — all surface a clear
+  "taking too long, try again" error.
+- Service worker v3: volunteer routes and Next RSC payloads are
+  explicitly network-only; HTML/API/auth were already never cached.
+- Keep-warm: Vercel Hobby cron is daily-only, so no `vercel.json`
+  cron; `.github/workflows/keep-warm.yml` pings production + demo
+  `/api/health`, `/login`, `/api/auth/me` every 5 minutes (default
+  branch only, GitHub may delay runs). See DEPLOYMENT.md.
+
 ## 2.4.0 — 2026-12-30 (email verification codes)
 - New donor/welfare/volunteer registrations must verify a 6-digit email
   code (crypto-random, HMAC-hashed at rest, 10-minute expiry, 5-attempt
@@ -15,6 +52,8 @@
 - Email sending: Brevo HTTP API (`BREVO_API_KEY`, sender
   `EMAIL_FROM=FoodBridge <muhammadibsam63@gmail.com>`) with Resend
   fallback; premium OTP verify screen with resend countdown.
+- Brevo sending configured in both Vercel projects (production + demo);
+  redeployed so `BREVO_API_KEY` / `EMAIL_FROM` apply.
 
 ## 2.3.0 — 2026-12-30 (pickup verification upgrade)
 - Camera QR scanner (native BarcodeDetector, no new dependency) on welfare

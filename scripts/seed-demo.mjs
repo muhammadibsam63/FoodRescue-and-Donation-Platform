@@ -38,7 +38,7 @@ async function main() {
   console.log(`Target demo database: ${database}`);
   console.log('----------------------------------------');
 
-  await connectDB(); // DEMO_MODE=true -> DEMO_MONGODB_URI only (lib/demoMode.js)
+  await connectDB({ awaitBootstrap: true }); // DEMO_MODE=true -> DEMO_MONGODB_URI only (lib/demoMode.js)
   try {
     const result = await seedDemoData({ reset });
     console.log('Demo dataset seeded. Record counts (demo-tagged):');

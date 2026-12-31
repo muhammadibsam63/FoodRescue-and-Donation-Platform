@@ -16,14 +16,20 @@ export function useFetch(url) {
       if (!options.silent) setLoading(true);
       setError('');
       try {
-        const res = await fetch(url, { cache: 'no-store' });
+        // 30s timeout: a hung request must surface an error + retry,
+        // never an endless skeleton.
+        const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(30000) });
         const json = await res.json().catch(() => ({}));
         if (id !== requestId.current) return;
         if (!res.ok) throw new Error(json.error || 'Something went wrong. Please try again.');
         setData(json);
       } catch (err) {
         if (id !== requestId.current) return;
-        setError(err.message || 'Something went wrong. Please try again.');
+        setError(
+          err?.name === 'TimeoutError' || err?.name === 'AbortError'
+            ? 'This is taking too long. Check your connection and try again.'
+            : err.message || 'Something went wrong. Please try again.'
+        );
       } finally {
         if (id === requestId.current) setLoading(false);
       }

@@ -265,7 +265,11 @@ export default function DashboardShell({ role, user, children }) {
 
   useEffect(() => {
     loadBadges();
-    const timer = setInterval(loadBadges, 45000);
+    // 60s poll, paused while the tab is hidden (badges are also
+    // privately HTTP-cached for 15s, so navigation re-checks are cheap).
+    const timer = setInterval(() => {
+      if (!document.hidden) loadBadges();
+    }, 60000);
     return () => clearInterval(timer);
   }, [loadBadges, pathname]);
 
@@ -360,11 +364,13 @@ export default function DashboardShell({ role, user, children }) {
   async function signOut() {
     setSigningOut(true);
     try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
+      await apiFetch('/api/auth/logout', { method: 'POST', timeoutMs: 10000 });
     } catch {
       /* session cookie is cleared server-side on next request regardless */
     }
-    router.replace('/login');
+    // Hard navigation: drops any client router cache of the dashboard so
+    // Back / a stale payload can never resurrect the signed-in shell.
+    window.location.assign('/login');
   }
 
   function submitSearch(event) {

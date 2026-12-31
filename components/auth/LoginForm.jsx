@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
@@ -25,7 +24,6 @@ import { loginSchema } from '@/lib/validation';
 import { apiFetch } from '@/utils/api';
 import Button from '@/components/ui/Button';
 import Icon from '@/components/ui/Icon';
-import { useToast } from '@/components/ui/Toast';
 import { AuthCard, ErrorBanner, PasswordField, TextField, useAuthEntrance } from './authUi';
 import { isPublicDemoMode } from '@/lib/demoMode';
 import { DEMO_PASSWORD, DEMO_ROLE_ACCOUNTS } from '@/components/demo/demoAccounts';
@@ -117,15 +115,14 @@ const ROLE_AREAS = [
 ];
 
 export default function LoginForm({ next = '' }) {
-  const router = useRouter();
-  const toast = useToast();
   const rootRef = useRef(null);
+  const signingInRef = useRef(false);
   const [formError, setFormError] = useState('');
   const [unverifiedEmail, setUnverifiedEmail] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [checking, setChecking] = useState(true);
   const [selectedDemo, setSelectedDemo] = useState('');
   const [demoBusy, setDemoBusy] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
 
   useAuthEntrance(rootRef);
 
@@ -139,46 +136,66 @@ export default function LoginForm({ next = '' }) {
     formState: { errors, isSubmitting },
   } = useForm({ resolver: zodResolver(loginSchema), defaultValues: { email: '', password: '' } });
 
-  const busy = isSubmitting || demoBusy;
+  const busy = isSubmitting || demoBusy || signingIn;
 
   useEffect(() => {
-    // Warm the dashboard routes so the post-login redirect is instant.
-    ['/admin', '/donor', '/welfare', '/volunteer'].forEach((href) => router.prefetch(href));
+    // Already signed in? Go straight to the dashboard. This check runs
+    // in the background and never blocks the form: the sign-in button
+    // and demo cards stay usable while it is in flight, and if the user
+    // starts signing in first, this redirect stands down.
+    //
+    // Deliberately NO router.prefetch of the dashboards here: before
+    // login those routes redirect to /login (middleware), and the
+    // prefetched redirect/RSC payload could be replayed from the router
+    // cache after login, bouncing the user back to the login page until
+    // a manual reload — the reported "login only works after reload".
     let active = true;
     fetch('/api/auth/me', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data) => {
-        if (active && data.user) {
-          router.replace(safeNext || data.home || '/');
+        if (active && data.user && !signingInRef.current) {
+          window.location.replace(safeNext || data.home || '/');
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setChecking(false);
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [router, safeNext]);
+  }, [safeNext]);
+
+  // Shared sign-in: instant spinner, 15s timeout with a clear retry
+  // message (never an endless spinner), and on success a HARD
+  // navigation. window.location.assign bypasses the Next router cache
+  // entirely, so no stale pre-login dashboard payload can bounce the
+  // user back; the dashboard loading.jsx skeleton shows immediately.
+  // No success toast: a hard navigation would kill it before it reads.
+  // Busy state is intentionally not reset on success — the spinner
+  // stays until the dashboard takes over.
+  async function signIn(email, password) {
+    signingInRef.current = true;
+    const data = await apiFetch('/api/auth/login', {
+      method: 'POST',
+      body: { email, password },
+      timeoutMs: 15000,
+    });
+    window.location.assign(safeNext || data.redirectTo || '/');
+  }
 
   async function signInWithDemo(account) {
     if (busy) return;
     setFormError('');
+    setUnverifiedEmail('');
     setSelectedDemo(account.role);
     setDemoBusy(true);
-    // Visibly fill the inputs first so it is clear what is signing in.
+    // Fill the inputs so it is clear what is signing in — immediately,
+    // with no artificial delay before the request.
     setValue('email', account.email, { shouldValidate: true });
     setValue('password', account.password, { shouldValidate: true });
     setShowPassword(true);
-    await new Promise((resolve) => setTimeout(resolve, 120));
     try {
-      const data = await apiFetch('/api/auth/login', {
-        method: 'POST',
-        body: { email: account.email, password: account.password },
-      });
-      toast.success(`Welcome back, ${data.user.name.split(' ')[0]}`);
-      router.replace(safeNext || data.redirectTo || '/');
+      await signIn(account.email, account.password);
     } catch (err) {
+      signingInRef.current = false;
       setFormError(err.message);
       setSelectedDemo('');
       setDemoBusy(false);
@@ -188,11 +205,12 @@ export default function LoginForm({ next = '' }) {
   async function onSubmit(values) {
     if (busy) return;
     setFormError('');
+    setSigningIn(true);
     try {
-      const data = await apiFetch('/api/auth/login', { method: 'POST', body: values });
-      toast.success(`Welcome back, ${data.user.name.split(' ')[0]}`);
-      router.replace(safeNext || data.redirectTo || '/');
+      await signIn(values.email, values.password);
     } catch (err) {
+      signingInRef.current = false;
+      setSigningIn(false);
       setFormError(err.message);
       if (err.code === 'EMAIL_NOT_VERIFIED') {
         setUnverifiedEmail(err.data?.email || values.email);
@@ -287,7 +305,7 @@ export default function LoginForm({ next = '' }) {
               size="lg"
             >
               {!busy ? <Icon icon={faRightToBracket} className="h-5 w-5" /> : null}
-              {checking ? 'Checking session…' : busy ? 'Signing in…' : 'Sign in'}
+              {busy ? 'Signing in…' : 'Sign in'}
             </Button>
 
             <p className="flex items-center justify-center gap-1.5 text-center text-xs font-medium text-muted">

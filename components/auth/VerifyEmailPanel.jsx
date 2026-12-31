@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
   faArrowRight,
   faCircleCheck,
@@ -19,7 +18,6 @@ import { OtpBoxes } from '@/components/pickup/verifyUi';
 import { AuthCard, ErrorBanner, StatusMedallion, TextField, useAuthEntrance } from './authUi';
 
 export default function VerifyEmailPanel({ token = '', initialEmail = '' }) {
-  const router = useRouter();
   const rootRef = useRef(null);
   const started = useRef(false);
   const [email, setEmail] = useState(initialEmail);
@@ -48,13 +46,13 @@ export default function VerifyEmailPanel({ token = '', initialEmail = '' }) {
         const data = await apiFetch('/api/auth/verify-email', { method: 'POST', body: { token } });
         setMessage(data.message || 'Your email is verified.');
         setStatus('success');
-        setTimeout(() => router.replace(data.redirectTo || '/login'), 900);
+        setTimeout(() => window.location.replace(data.redirectTo || '/login'), 900);
       } catch (err) {
         setError(err.message || 'This verification link is invalid or has expired. Enter the 6-digit code instead.');
         setStatus('form');
       }
     })();
-  }, [token, router]);
+  }, [token]);
 
   async function onVerify(event) {
     event.preventDefault();
@@ -77,7 +75,7 @@ export default function VerifyEmailPanel({ token = '', initialEmail = '' }) {
       });
       setMessage(data.message || 'Your email is verified.');
       setStatus('success');
-      setTimeout(() => router.replace(data.redirectTo || '/login'), 900);
+      setTimeout(() => window.location.replace(data.redirectTo || '/login'), 900);
     } catch (err) {
       setError(err.message);
       if (err.code === 'invalid_code' || err.code === 'expired_code' || err.code === 'locked') {

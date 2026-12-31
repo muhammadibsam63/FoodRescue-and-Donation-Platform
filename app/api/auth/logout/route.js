@@ -1,6 +1,6 @@
 import { cookies } from 'next/headers';
 import { after } from 'next/server';
-import { clearSessionCookie, verifySessionToken, SESSION_COOKIE } from '@/lib/auth';
+import { clearSessionCookie, clearSessionUserCache, verifySessionToken, SESSION_COOKIE } from '@/lib/auth';
 import { ok } from '@/lib/api';
 import { logActivity } from '@/lib/activity';
 
@@ -9,7 +9,9 @@ import { logActivity } from '@/lib/activity';
 // written after the response so sign-out never waits on MongoDB.
 export async function POST(req) {
   const store = await cookies();
-  const payload = verifySessionToken(store.get(SESSION_COOKIE)?.value);
+  const token = store.get(SESSION_COOKIE)?.value;
+  const payload = verifySessionToken(token);
+  clearSessionUserCache(token);
   await clearSessionCookie();
   if (payload?.uid) {
     after(() =>

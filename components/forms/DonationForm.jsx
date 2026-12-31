@@ -398,6 +398,7 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
     try {
       const data = await apiFetch('/api/ai/describe', {
         method: 'POST',
+        timeoutMs: 60000,
         body: {
           title: v.title,
           category: v.category,
@@ -427,6 +428,7 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
     try {
       const data = await apiFetch('/api/ai/safety', {
         method: 'POST',
+        timeoutMs: 60000,
         body: {
           title: v.title || '',
           category: v.category,
@@ -494,6 +496,11 @@ export default function DonationForm({ initial = null, defaultArea = '' }) {
         } else {
           resolve({ ok: false, error: data.error || 'Upload failed. Please try again.' });
         }
+      };
+      xhr.timeout = 60000;
+      xhr.ontimeout = () => {
+        xhrRefs.current.delete(entry.id);
+        resolve({ ok: false, error: 'Upload timed out. Check your connection and try again.' });
       };
       xhr.onerror = () => {
         xhrRefs.current.delete(entry.id);

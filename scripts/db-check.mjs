@@ -14,7 +14,7 @@ import ActivityLog from '../models/ActivityLog.js';
 import Setting from '../models/Setting.js';
 
 async function main() {
-  await connectDB();
+  await connectDB({ awaitBootstrap: true });
   const admin = mongoose.connection.db.admin();
   const ping = await admin.ping();
   console.log('MongoDB ping:', ping.ok === 1 ? 'OK' : 'FAILED');

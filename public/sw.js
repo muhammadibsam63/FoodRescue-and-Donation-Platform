@@ -1,7 +1,7 @@
 /* FoodBridge service worker.
    Safe caching only: static assets + offline fallback.
    NEVER caches API responses, auth, dashboard or private pages. */
-const VERSION = 'foodbridge-v2';
+const VERSION = 'foodbridge-v3';
 const STATIC_CACHE = `${VERSION}-static`;
 const OFFLINE_URL = '/offline.html';
 const PRECACHE = [
@@ -21,6 +21,7 @@ const NEVER_CACHE = [
   /^\/admin(\/|$)/,
   /^\/donor(\/|$)/,
   /^\/welfare(\/|$)/,
+  /^\/volunteer(\/|$)/,
   /^\/login(\/|$)/,
   /^\/register(\/|$)/,
   /^\/forgot-password(\/|$)/,
@@ -71,6 +72,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (NEVER_CACHE.some((pattern) => pattern.test(url.pathname))) return;
+  // Next.js RSC payloads (?_rsc=...) are per-session, per-auth-state
+  // documents: always network, never cache. Serving a stale one after
+  // login/logout is exactly the "works only after reload" bug.
+  if (url.searchParams.has('_rsc')) return;
+  if (request.headers.get('RSC') === '1') return;
 
   // Navigations: network-first, branded offline page when unreachable.
   // HTML is never stored, so no private or stale page can be replayed.

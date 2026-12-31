@@ -81,3 +81,19 @@ npm run dev                  # http://127.0.0.1:3000
 - Cold starts: first request pays Mongo connect + expiry sweep; public
   stats are cached 60s per instance. Verify homepage timing after each
   deploy (target ~1.3s warm).
+
+## Keep-warm (speed fix, 2026-12-31)
+
+- Vercel account is Hobby: cron jobs there run at most once per day, so
+  there is deliberately **no `vercel.json` cron** (a `*/5` schedule
+  would fail deployment validation).
+- `.github/workflows/keep-warm.yml` pings production + demo
+  `/api/health`, `/login` and `/api/auth/me` every 5 minutes (plus
+  manual `workflow_dispatch`), 30s timeout, no secrets. `/api/health`
+  awaits the demo bootstrap, so a ping warms function + MongoDB
+  connection + demo account sync; `/api/auth/me` without a cookie only
+  warms the auth route bundle (no DB).
+- GitHub schedule caveats: runs only from the repository's default
+  branch, may be delayed under load, and pauses after 60 days without
+  repository activity on public repos. Keep-warm reduces cold starts;
+  it does not eliminate them — login/demo fast paths carry the rest.
