@@ -237,3 +237,7 @@ honest status, including blockers: email (Resend) and Cloudinary are not
 configured, Gemini is age-verification blocked (OpenRouter is used),
 maintenance mode is stored but not enforced, and caches/rate limits are
 per-process with opportunistic (non-cron) sweeps.
+
+## Express backend
+
+The standalone Express backend lives in [`backend/`](backend/README.md) — all 78 API endpoints, same models/logic. Run it with `cd backend && npm install && npm run dev`.
