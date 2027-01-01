@@ -10,6 +10,21 @@ const nextConfig = {
       { protocol: 'https', hostname: '*.public.blob.vercel-storage.com' },
     ],
   },
+  // Express backend switch: when NEXT_PUBLIC_API_URL is set (production),
+  // every /api/* call is proxied to the Express backend in backend/ before
+  // the legacy Next.js API routes are considered. The proxy keeps the
+  // session cookie on the frontend domain, so middleware gating and the
+  // one-tap demo login behave exactly as before. Unset (demo environment,
+  // isolated demo database) keeps the current Next.js API untouched.
+  async rewrites() {
+    const apiUrl = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '');
+    if (!apiUrl) return [];
+    return {
+      beforeFiles: [
+        { source: '/api/:path*', destination: `${apiUrl}/api/:path*` },
+      ],
+    };
+  },
   async headers() {
     return [
       {
